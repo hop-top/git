@@ -34,6 +34,11 @@ type branchSafety struct {
 	// worktree's own base, not a hub-wide default. Zero when the safety
 	// was built without a probe.
 	Target compareTarget
+	// TargetBehind names the remote-tracking ref (origin/next) the local
+	// default branch Target names is behind, when the branch is not merged
+	// and the default branch lags origin's: it may have been merged there
+	// since the local branch was last updated. Empty otherwise.
+	TargetBehind string
 }
 
 // inspectRemoveSafety is inspectBranchSafety against target, plus whether
@@ -42,7 +47,28 @@ func inspectRemoveSafety(fs afero.Fs, g git.GitInterface, hubPath, dir, branch s
 	s := inspectBranchSafety(g, dir, branch, target.Branch)
 	s.Target = target
 	s.Finishes = gitflowFinishes(fs, g, hubPath, branch)
+	if !s.Merged && target.Source == compareSourceDefault {
+		s.TargetBehind = behindOrigin(g, dir, target.Branch)
+	}
 	return s
+}
+
+// behindOrigin names the remote-tracking ref (origin/next) that the local
+// branch is behind, "" when it is level with it or ahead, has none, or is
+// not a local branch. It reads refs as they are and never fetches.
+func behindOrigin(g git.GitInterface, dir, branch string) string {
+	origin := originOfLocal(g, dir, branch)
+	if origin == "" {
+		return ""
+	}
+	out, err := g.RunInDir(dir, "git", "rev-list", "--count", branch+"..refs/remotes/"+origin)
+	if err != nil {
+		return ""
+	}
+	if n := strings.TrimSpace(out); n == "" || n == "0" {
+		return ""
+	}
+	return origin
 }
 
 // risky reports whether the removal needs the confirmation prompt: the
@@ -265,6 +291,13 @@ func removeGate(s branchSafety, force, noVerify bool) error {
 	if !s.Merged && s.Target.Note != "" {
 		reasons = append(reasons, s.Target.Note)
 	}
+	// Before --force: the branch may have been merged on origin since the
+	// local default branch was last updated.
+	fetch := ""
+	if !s.Merged && s.TargetBehind != "" {
+		reasons = append(reasons, fmt.Sprintf("'%s' is behind '%s'", s.Target.Branch, s.TargetBehind))
+		fetch = fmt.Sprintf("if it was merged on origin, run 'git fetch' and update '%s' first; ", s.Target.Branch)
+	}
 	if dirty {
 		reasons = append(reasons, "worktree has uncommitted changes or untracked files")
 	}
@@ -278,8 +311,8 @@ func removeGate(s branchSafety, force, noVerify bool) error {
 	}
 
 	return fmt.Errorf(
-		"%s; pass %s to remove it anyway "+
+		"%s; %spass %s to remove it anyway "+
 			"(add --no-prompt when running non-interactively)",
-		strings.Join(reasons, ", and "), strings.Join(flags, " "),
+		strings.Join(reasons, ", and "), fetch, strings.Join(flags, " "),
 	)
 }
