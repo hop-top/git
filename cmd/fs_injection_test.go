@@ -23,7 +23,8 @@ func TestRemoveBranchWorktree_BasePathProbedOnInjectedFs(t *testing.T) {
 	require.NoError(t, removeBranchWorktree(fs, mockGit, hub, hubPath, "feature"))
 
 	require.NotEmpty(t, mockGit.WorktreeListCalls)
-	assert.Equal(t, filepath.Join(hubPath, "hops", "main"), mockGit.WorktreeListCalls[0])
+	assert.Contains(t, mockGit.WorktreeListCalls, filepath.Join(hubPath, "hops", "main"),
+		"the probe runs from the default branch's worktree")
 }
 
 // The current worktree is resolved on the filesystem the hub was found on.

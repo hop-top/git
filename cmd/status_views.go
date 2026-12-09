@@ -25,6 +25,7 @@ func targetStatusRecords(fs afero.Fs, g git.GitInterface, d *docker.Docker, hubP
 	if err != nil {
 		output.Fatal("Failed to load hub: %v", err)
 	}
+	target = recordKeyForBranch(g, hub, target)
 	branch, ok := hub.Config.Branches[target]
 	if !ok {
 		output.Fatal("Branch %s not found in hub", target)

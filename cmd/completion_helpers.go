@@ -6,7 +6,6 @@ import (
 
 	"github.com/spf13/afero"
 	"github.com/spf13/cobra"
-	"hop.top/git/internal/config"
 	"hop.top/git/internal/git"
 	"hop.top/git/internal/hop"
 )
@@ -34,9 +33,13 @@ func completeBranchNames(cmd *cobra.Command, args []string, toComplete string) (
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 
+	defaultKey := ""
+	if wt, ok := hub.ResolveBranchWorktree(git.New(), hub.Config.Repo.DefaultBranch); ok {
+		defaultKey = wt.Key
+	}
 	var names []string
 	for name := range hub.Config.Branches {
-		if name == hub.Config.Repo.DefaultBranch {
+		if name == hub.Config.Repo.DefaultBranch || name == defaultKey {
 			continue
 		}
 		if strings.HasPrefix(name, toComplete) {
@@ -71,8 +74,8 @@ func completeRemoteBranchNames(cmd *cobra.Command, args []string, toComplete str
 
 	// Resolve the default branch worktree path for running git commands
 	dir := hubPath
-	if defaultBranch, ok := hub.Config.Branches[hub.Config.Repo.DefaultBranch]; ok {
-		dir = config.ResolveWorktreePath(defaultBranch.Path, hubPath)
+	if wt, ok := hub.ResolveBranchWorktree(g, hub.Config.Repo.DefaultBranch); ok {
+		dir = wt.Path
 	}
 
 	remoteBranches, err := g.ListRemoteBranches(dir)

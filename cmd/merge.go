@@ -69,7 +69,7 @@ merge exits 1, leaving the worktree, its hop.json entry and its branch.`,
 				output.Fatal("Could not detect current branch. Use: git hop merge <source> <into>")
 			}
 			// Verify cwd is inside the source branch worktree
-			if bc, ok := hub.Config.Branches[sourceBranch]; ok {
+			if bc, ok := recordForBranch(g, hub, sourceBranch); ok {
 				absWorktree, _ := filepath.Abs(config.ResolveWorktreePath(bc.Path, hubPath))
 				absCwd, _ := filepath.Abs(cwd)
 				if absCwd != absWorktree && !strings.HasPrefix(absCwd, absWorktree+string(filepath.Separator)) {
@@ -89,14 +89,14 @@ merge exits 1, leaving the worktree, its hop.json entry and its branch.`,
 		}
 
 		// Resolve source path
-		srcCfg, ok := hub.Config.Branches[sourceBranch]
+		srcCfg, ok := recordForBranch(g, hub, sourceBranch)
 		if !ok {
 			output.Fatal("Branch '%s' not found in hub.", sourceBranch)
 		}
 		srcPath := config.ResolveWorktreePath(srcCfg.Path, hubPath)
 
 		// Resolve receiving branch path
-		intoCfg, ok := hub.Config.Branches[intoBranch]
+		intoCfg, ok := recordForBranch(g, hub, intoBranch)
 		if !ok {
 			output.Fatal("Branch '%s' not found in hub.", intoBranch)
 		}

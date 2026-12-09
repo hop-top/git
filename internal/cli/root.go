@@ -304,7 +304,16 @@ attaches a fork:
 
 		var knownBranches map[string]config.HubBranch
 		if hub != nil {
-			knownBranches = hub.Config.Branches
+			knownBranches = make(map[string]config.HubBranch, len(hub.Config.Branches))
+			for k, v := range hub.Config.Branches {
+				knownBranches[k] = v
+			}
+			// A branch checked out under another record's name is known too.
+			for b := range hub.CheckedOutBranches(g) {
+				if _, ok := knownBranches[b]; !ok {
+					knownBranches[b] = config.HubBranch{}
+				}
+			}
 		}
 
 		expandedArg := ResolveArg(arg, shorthandDomain(gitDomain, hubPath, hubErr), knownBranches)
@@ -374,12 +383,10 @@ attaches a fork:
 		}
 
 		if hubErr == nil {
-			branch, exists := hub.Config.Branches[arg]
+			worktreePath, exists := resolveSwitchTarget(g, hub, hubPath, arg)
 			if !exists {
 				output.Fatal("Worktree '%s' does not exist. Use 'git hop add %s' to create it.", arg, arg)
 			}
-
-			worktreePath := resolveSwitchWorktreePath(branch, hubPath)
 
 			// Capture from-state BEFORE any mutation. A missing or dangling
 			// `current` symlink is normal (first hop after a clone), so both
@@ -562,6 +569,21 @@ func publishWorktreeSwitched(b bus.Bus, hub *hop.Hub, hubPath, branch, worktreeP
 			RepoPath:     hubPath,
 		},
 	))
+}
+
+// resolveSwitchTarget is the worktree 'git hop <branch>' switches to: the
+// one with branch checked out, whatever hop.json names its record (a
+// default branch renamed after its worktree was made), else the record
+// keyed by branch.
+func resolveSwitchTarget(g git.GitInterface, hub *hop.Hub, hubPath, branch string) (string, bool) {
+	wt, ok := hub.ResolveBranchWorktree(g, branch)
+	if !ok {
+		return "", false
+	}
+	if rec, listed := hub.Config.Branches[wt.Key]; listed {
+		return resolveSwitchWorktreePath(rec, hubPath), true
+	}
+	return wt.Path, true
 }
 
 // resolveSwitchWorktreePath turns a registered branch's recorded path into the

@@ -118,7 +118,7 @@ func TestUpdateCurrentToDefault_NoDefaultWorktreeDropsDanglingCurrent(t *testing
 	require.NoError(t, os.RemoveAll(featPath))
 	require.NoError(t, hub.RemoveBranch("feat"))
 
-	require.NoError(t, updateCurrentToDefault(fs, hub, hubPath, func(*hop.Hub, string) error {
+	require.NoError(t, updateCurrentToDefault(fs, git.New(), hub, hubPath, func(*hop.Hub, string) error {
 		return errors.New("no such branch")
 	}))
 
@@ -139,7 +139,7 @@ func TestUpdateCurrentToDefault_NoDefaultWorktreeKeepsLiveCurrent(t *testing.T) 
 	require.NoError(t, hub.AddBranch("main", "main", mainPath))
 	require.NoError(t, hop.UpdateCurrentSymlink(fs, hubPath, mainPath))
 
-	assert.Error(t, updateCurrentToDefault(fs, hub, hubPath, nil))
+	assert.Error(t, updateCurrentToDefault(fs, git.New(), hub, hubPath, nil))
 	target, err := os.Readlink(filepath.Join(hubPath, "current"))
 	require.NoError(t, err)
 	assert.Equal(t, "hops/main", target)

@@ -12,56 +12,12 @@ import (
 )
 
 // porcelainWorktree is one record from `git worktree list --porcelain`.
-// Branch is the short name (without refs/heads/ prefix) when present;
-// Bare marks the bare-repo entry that heads the list; Detached marks a
-// detached-HEAD worktree (HEAD present, no branch line).
-type porcelainWorktree struct {
-	Path     string
-	Branch   string
-	Bare     bool
-	Detached bool
-}
+type porcelainWorktree = hop.PorcelainWorktree
 
 // parseWorktreeListPorcelain parses `git worktree list --porcelain`
-// output into a slice of porcelainWorktree. Records are separated by
-// blank lines; each record's first line is "worktree <path>", followed
-// by one of "bare", "detached", or "HEAD <sha>\nbranch refs/heads/<n>".
-//
-// Unknown lines inside a record are tolerated (forward-compatible with
-// future git porcelain extensions). Empty input returns nil.
+// output; see hop.ParseWorktreeListPorcelain.
 func parseWorktreeListPorcelain(s string) []porcelainWorktree {
-	if strings.TrimSpace(s) == "" {
-		return nil
-	}
-	var out []porcelainWorktree
-	var cur porcelainWorktree
-	flush := func() {
-		if cur.Path != "" {
-			out = append(out, cur)
-		}
-		cur = porcelainWorktree{}
-	}
-	for _, line := range strings.Split(s, "\n") {
-		if line == "" {
-			flush()
-			continue
-		}
-		switch {
-		case strings.HasPrefix(line, "worktree "):
-			// New record. If we already had one in progress, push it.
-			flush()
-			cur.Path = strings.TrimPrefix(line, "worktree ")
-		case line == "bare":
-			cur.Bare = true
-		case line == "detached":
-			cur.Detached = true
-		case strings.HasPrefix(line, "branch "):
-			ref := strings.TrimPrefix(line, "branch ")
-			cur.Branch = strings.TrimPrefix(ref, "refs/heads/")
-		}
-	}
-	flush()
-	return out
+	return hop.ParseWorktreeListPorcelain(s)
 }
 
 // backfillHubConfigIfMissing writes hop.json at hubPath when it is

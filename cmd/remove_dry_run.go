@@ -66,7 +66,7 @@ func previewBranchRemoval(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath
 		return removeRecord{}, fmt.Errorf("branch type detector failed: %v", err)
 	}
 	cli.PreviewHook(runner, "pre-worktree-remove", worktreePath, repoID)
-	basePath := removalBasePath(fs, hub, hubPath, branch)
+	basePath := removalBasePath(fs, g, hub, hubPath, branch)
 	if err := checkWorktreeRemoval(fs, g, basePath, worktreePath); err != nil {
 		return removeRecord{}, err
 	}
@@ -212,7 +212,7 @@ func previewRemoveHub(fs afero.Fs, hubPath string, noPrompt, deleteVolumes bool)
 // points it there, or drops it when there is nothing to create one from.
 func previewCurrentAfterRemoval(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath, worktreePath string) {
 	def := hub.Config.Repo.DefaultBranch
-	if _, ok := hub.Config.Branches[def]; ok {
+	if _, ok := hub.ResolveBranchWorktree(g, def); ok {
 		output.Info("[dry-run] Would point 'current' at '%s'", def)
 		return
 	}
