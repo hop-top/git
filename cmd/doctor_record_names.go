@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"encoding/json"
+	"path/filepath"
+
 	"github.com/spf13/afero"
 
 	"hop.top/git/internal/config"
@@ -101,11 +104,12 @@ func checkStaleExists(fs afero.Fs, hub *hop.Hub, hopspacePath string, opts docto
 		// Reported by reconcileHopspaceBranches.
 		return
 	}
+	marked := explicitlyAbsent(fs, hopspacePath)
 	for _, key := range sortedBranchNames(hub) {
 		rec := hub.Config.Branches[key]
 		path := config.ResolveWorktreePath(rec.Path, hub.Path)
 		entry, ok := hs.Entry(hub.Path, key, path)
-		if !ok || entry.Exists || hop.WorktreeAt(fs, path) != hop.WorktreePresent {
+		if !ok || entry.Exists || !marked[key] || hop.WorktreeAt(fs, path) != hop.WorktreePresent {
 			continue
 		}
 		output.Error("Record %s is marked exists=false, but %s is there", key, path)
@@ -126,4 +130,29 @@ func checkStaleExists(fs afero.Fs, hub *hop.Hub, hopspacePath string, opts docto
 		output.Info("Marked record %s as existing", key)
 		r.repaired(opts, doctorCheckHub, key, "mark record as existing")
 	}
+}
+
+// explicitlyAbsent is the set of hop.json record keys whose exists member
+// is written as false. A record without the member (one repair or add
+// wrote) reads as false too, but says nothing.
+func explicitlyAbsent(fs afero.Fs, hopspacePath string) map[string]bool {
+	set := map[string]bool{}
+	data, err := afero.ReadFile(fs, filepath.Join(hopspacePath, "hop.json"))
+	if err != nil {
+		return set
+	}
+	var doc struct {
+		Branches map[string]struct {
+			Exists *bool `json:"exists"`
+		} `json:"branches"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return set
+	}
+	for k, b := range doc.Branches {
+		if b.Exists != nil && !*b.Exists {
+			set[k] = true
+		}
+	}
+	return set
 }
