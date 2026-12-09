@@ -109,21 +109,22 @@ decode json stdout 0.action pruned
 decode json stdout 1.action pruned
 ! grep 'feat/gone' $WORK/hub/hop.json
 
-# --- repair --list-backups / --undo have no record shape: refused, 129 ---
-# prune backed hop.json up, so an --undo that ran would bring feat/gone back.
+# --- repair --list-backups / --undo render backup records ---
+# prune backed hop.json up: --list-backups lists it, and --undo brings
+# feat/gone back.
 exec git-hop repair --list-backups
 stdout '^repair-'
-exec sh -c 'git-hop repair --list-backups --json; echo "exit=$?"'
-stdout '^exit=129$'
-! stdout 'repair-'
-stderr 'not supported'
-exec sh -c 'git-hop repair --undo --format yaml; echo "exit=$?"'
-stdout '^exit=129$'
+exec git-hop repair --list-backups --json
+decode json stdout '#' 1
+decode json stdout 0.status backup
+decode json stdout 0.backup '~^repair-'
+! stdout 'repair-.*action'
+exec git-hop repair --undo --format yaml
+decode yaml stdout 0.status restored
 ! stdout 'Restored'
-! grep 'feat/gone' $WORK/hub/hop.json
-exec sh -c 'git-hop repair --undo --porcelain; echo "exit=$?"'
-stdout '^exit=129$'
-! grep 'feat/gone' $WORK/hub/hop.json
+grep 'feat/gone' $WORK/hub/hop.json
+# prune removes it again.
+exec git-hop prune --json
 
 # Nothing left: an empty list, not an empty stdout.
 exec git-hop prune --json

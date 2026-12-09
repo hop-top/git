@@ -9,7 +9,7 @@ Scannable in 30 seconds.
 
 ```bash
 /usr/bin/git hop list --json          # verify git-hop is working; lists worktrees
-/usr/bin/git hop status --json        # this hub's worktrees (exit 128 outside a hub)
+/usr/bin/git hop status --json        # this hub's worktrees (plain worktree: one record; outside a repo: `[]`)
 /usr/bin/git hop status --all --json  # every tracked repo's worktrees (works anywhere)
 ```
 
@@ -101,7 +101,7 @@ exits 0 without prompting.
 /usr/bin/git hop <branch> --json              # {action: switched, branch, path, hub,
                                               #   current_updated, dry_run?}; exit 93 =
                                               #   a hook navigated, result still printed
-/usr/bin/git hop --json                       # no <branch>: help, never a result
+/usr/bin/git hop --json                       # no <branch>: help, never a result (exit 129)
 
 # Clone / fork-attach (same object as switch; no --dry-run: exit 129)
 /usr/bin/git hop <uri> [<path>] --json        # {action: cloned, branch, path, hub, uri,
@@ -218,7 +218,7 @@ Structured output rules:
   `upgrade` and `upgrade preamble` have none: `--json`, `--porcelain` or a
   structured `--format` there exits 129 before anything runs. `completion`,
   `help`, `__current-path`, `__notify-chdir` accept the flags and print
-  what they always print. Bare `git hop` = help, never a result.
+  what they always print. Bare `git hop` and bare `git hop env` = help, never a result: exit 129 in a structured mode.
 - Object or list per the Result Shapes table. Empty list = `[]`, never empty stdout.
 - Structured `init` on a standard repo needs `--no-prompt` (else exit 129, nothing converted).
 - `--dry-run` with a result: same shape, would-be values; `dry_run: true`
@@ -226,7 +226,7 @@ Structured output rules:
 - Refusal / failure: exit status unchanged, error on stderr, no result.
 - `--json` + `--porcelain`, `--json` + another `--format`, an unknown format
   or column: exit 129 before anything changes.
-- `repair --list-backups` / `--undo` in a structured mode: exit 129.
+- `repair --list-backups` = one record per backup (`[]` when none); `repair --undo` = one record, `status: restored`.
 - Structured `env gc` without `--no-prompt`: exit 129 (cannot confirm).
 - Usage error (unknown flag, wrong operand count, unknown subcommand):
   exit 129 and an `error:` line on stderr. A human run also gets the

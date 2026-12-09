@@ -47,12 +47,13 @@ type addResult struct {
 // branch (status <branch>), or every tracked repository's worktrees
 // (status --all). The fields without a table tag are view-specific and
 // json/yaml only, so the columnar formats keep the same columns in every
-// view.
+// view. Outside a hub, status lists the one worktree git reports on, or
+// nothing when the directory is not in a repository.
 type statusRecord struct {
 	Branch     string          `json:"branch" yaml:"branch" table:"branch" jsonschema:"description=Branch name"`
-	Base       string          `json:"base" yaml:"base" table:"base" jsonschema:"description=Branch the sync status is computed against"`
+	Base       string          `json:"base" yaml:"base" table:"base" jsonschema:"description=Branch the sync status is computed against; - for a worktree outside a hub"`
 	State      string          `json:"state" yaml:"state" table:"state" jsonschema:"enum=Linked,enum=Occupied,enum=Missing,description=Linked: the worktree directory is at its path; Occupied: something that is not a directory is (a file or a symlink to one or a dangling symlink); Missing: nothing is"`
-	Status     string          `json:"status" yaml:"status" table:"status" jsonschema:"description=Sync label relative to base (default/synced/N ahead/behind (N)/merged/diverged; optional dirty suffix); - when the state is not Linked"`
+	Status     string          `json:"status" yaml:"status" table:"status" jsonschema:"description=Sync label relative to base (default/synced/N ahead/behind (N)/merged/diverged; optional dirty suffix); clean or dirty for a worktree outside a hub; - when the state is not Linked"`
 	Path       string          `json:"path" yaml:"path" table:"path" jsonschema:"description=Absolute path of the worktree"`
 	Repository string          `json:"repository,omitempty" yaml:"repository,omitempty" jsonschema:"description=Repository id (host/org/repo); status --all only"`
 	Hub        string          `json:"hub,omitempty" yaml:"hub,omitempty" jsonschema:"description=Absolute path of the hub the worktree belongs to; absent when state does not know it (status --all)"`
@@ -131,13 +132,22 @@ type envGCRecord struct {
 // repairRecord is one action of the `git hop repair` plan. The columnar
 // formats (--porcelain included) carry status, path, kind, old and new in
 // that order, the line format repair --porcelain has always printed.
+//
+// repair --list-backups and repair --undo render the same record: one per
+// backup, with status backup (listed) or restored (undo) and the fields
+// that only a backup has, json/yaml only like the view-specific fields of
+// a status record. Their path is the backup directory and their old, new
+// and reason are empty.
 type repairRecord struct {
-	Status string `json:"status" yaml:"status" table:"status" jsonschema:"enum=ok,enum=repaired,description=repaired when the plan changes this worktree (applied unless --dry-run); ok when it needs nothing"`
-	Path   string `json:"path" yaml:"path" table:"path" jsonschema:"description=Absolute path of the worktree"`
-	Kind   string `json:"kind" yaml:"kind" table:"kind" jsonschema:"description=Action kind: noop/rewrite-gitdir/register/unregister/update-hopjson/record-base/restore-fetch-refspec"`
-	Old    string `json:"old" yaml:"old" table:"old" jsonschema:"description=Value before the action when the kind has one"`
-	New    string `json:"new" yaml:"new" table:"new" jsonschema:"description=Value after the action when the kind has one"`
-	Reason string `json:"reason" yaml:"reason" jsonschema:"description=Why the planner chose this action"`
+	Status      string `json:"status" yaml:"status" table:"status" jsonschema:"enum=ok,enum=repaired,enum=backup,enum=restored,description=repaired when the plan changes this worktree (applied unless --dry-run); ok when it needs nothing; backup: a backup --list-backups found; restored: the backup --undo restored"`
+	Path        string `json:"path" yaml:"path" table:"path" jsonschema:"description=Absolute path of the worktree; of the backup directory for a backup or restored record"`
+	Kind        string `json:"kind" yaml:"kind" table:"kind" jsonschema:"description=Action kind: noop/rewrite-gitdir/register/unregister/update-hopjson/record-base/restore-fetch-refspec; backup for a backup record; restore for a restored one"`
+	Old         string `json:"old" yaml:"old" table:"old" jsonschema:"description=Value before the action when the kind has one"`
+	New         string `json:"new" yaml:"new" table:"new" jsonschema:"description=Value after the action when the kind has one"`
+	Reason      string `json:"reason" yaml:"reason" jsonschema:"description=Why the planner chose this action"`
+	Backup      string `json:"backup,omitempty" yaml:"backup,omitempty" jsonschema:"description=Backup id (repair-<UTC timestamp>); backup and restored records only"`
+	Timestamp   string `json:"timestamp,omitempty" yaml:"timestamp,omitempty" jsonschema:"description=When the backup was taken (RFC 3339 in UTC); backup and restored records only"`
+	ActionCount *int   `json:"action_count,omitempty" yaml:"action_count,omitempty" jsonschema:"description=Number of actions of the repair the backup was taken for; backup and restored records only"`
 }
 
 // declareOutputSchema publishes shape as cmd's output schema. The

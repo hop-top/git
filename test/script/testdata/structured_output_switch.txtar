@@ -5,7 +5,7 @@
 # points at it. --dry-run renders the result the switch would produce,
 # marked dry_run in json/yaml. Human progress and hook output never reach
 # stdout in those modes; a refusal keeps its exit status and says why on
-# stderr. The bare root, with no branch, prints help and no result.
+# stderr. The bare root, with no branch, has no result: a usage error.
 #
 # The regression this pins: a switch printed nothing under --json /
 # --porcelain and its human progress under --format json|yaml.
@@ -87,10 +87,11 @@ exec sh -c 'git-hop feat/a --json; echo "exit=$?"'
 stdout '^exit=93$'
 stdout '"action": "switched"'
 
-# --- the bare root prints help, never a result ---
-exec git-hop --json
+# --- the bare root has no result: a usage error, stdout empty ---
+exec sh -c 'git-hop --json; echo "exit=$?"'
+stdout '^exit=129$'
 ! stdout '"action"'
-stdout 'Usage'
+! stdout 'Usage'
 
 -- post-hook --
 #!/bin/sh

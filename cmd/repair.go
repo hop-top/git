@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/afero"
 	"github.com/spf13/cobra"
@@ -79,28 +80,16 @@ func runRepair(cmd *cobra.Command, args []string) error {
 	fs := afero.NewOsFs()
 	g := git.New()
 
-	// The declared result is the repair plan. A backup listing or a
-	// restore is not a plan action, and folding them into the plan record
-	// would give one field set three meanings, so these views refuse the
-	// structured modes -- before --undo restores anything -- rather than
-	// print text where a document was asked for.
-	if output.IsStructured() && (repairListBackupsFlag || repairUndoFlag != "") {
-		view := "--list-backups"
-		if repairUndoFlag != "" {
-			view = "--undo"
-		}
-		output.FatalCode(exitUsage, "structured output is not supported for 'git hop repair %s'", view)
-	}
 	if repairListBackupsFlag {
-		return repairListBackups(fs)
+		return repairListBackups(cmd, fs)
 	}
 	if repairUndoFlag != "" {
-		return repairUndo(fs, repairUndoFlag)
+		return repairUndo(cmd, fs, repairUndoFlag)
 	}
 	return repairRun(cmd, fs, g, args)
 }
 
-func repairListBackups(fs afero.Fs) error {
+func repairListBackups(cmd *cobra.Command, fs afero.Fs) error {
 	hubPath, err := resolveHubPath(fs)
 	if err != nil {
 		return fatal(err.Error())
@@ -109,6 +98,14 @@ func repairListBackups(fs afero.Fs) error {
 	list, err := b.List()
 	if err != nil {
 		return fatal("list backups: " + err.Error())
+	}
+	if output.IsStructured() {
+		records := make([]repairRecord, 0, len(list))
+		for _, m := range list {
+			records = append(records, repairBackupRecord(b, m, "backup", "backup"))
+		}
+		emitResult(cmd, records)
+		return nil
 	}
 	if len(list) == 0 {
 		fmt.Println("(no backups)")
@@ -120,7 +117,7 @@ func repairListBackups(fs afero.Fs) error {
 	return nil
 }
 
-func repairUndo(fs afero.Fs, idArg string) error {
+func repairUndo(cmd *cobra.Command, fs afero.Fs, idArg string) error {
 	hubPath, err := resolveHubPath(fs)
 	if err != nil {
 		return fatal(err.Error())
@@ -134,8 +131,26 @@ func repairUndo(fs afero.Fs, idArg string) error {
 	if err != nil {
 		return opErr("undo failed: " + err.Error())
 	}
+	if output.IsStructured() {
+		emitResult(cmd, []repairRecord{repairBackupRecord(b, *manifest, "restored", "restore")})
+		return nil
+	}
 	fmt.Printf("Restored backup %s\n", manifest.ID)
 	return nil
+}
+
+// repairBackupRecord is the record of backup m: the listing's, or, with
+// status restored, the one --undo reports.
+func repairBackupRecord(b *hop.RepairBackup, m hop.RepairManifest, status, kind string) repairRecord {
+	n := len(m.Actions)
+	return repairRecord{
+		Status:      status,
+		Path:        b.Path(m.ID),
+		Kind:        kind,
+		Backup:      m.ID,
+		Timestamp:   m.Timestamp.UTC().Format(time.RFC3339),
+		ActionCount: &n,
+	}
 }
 
 // repairOutcome is how the locked section of a repair reports back. It

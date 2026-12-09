@@ -95,6 +95,23 @@ func checkUnknownSubcommand(root *cobra.Command, args []string) error {
 	return &UsageError{Err: fmt.Errorf("unknown command %q for %q", words[0], target.CommandPath()), Cmd: target}
 }
 
+// checkGroupHasSubcommand refuses a structured output request made of a
+// command group alone, e.g. `git hop env --json`. A group runs nothing:
+// all it can show is its help, which is not a result, so a script that
+// asked for one gets a usage error instead of prose on stdout. A help
+// request (-h/--help) is left to cobra.
+func checkGroupHasSubcommand(root *cobra.Command, args []string) error {
+	target, rest, err := root.Find(args)
+	if err != nil || target == root || !target.HasSubCommands() || target.Runnable() {
+		return nil
+	}
+	words, err := positionalWords(target, rest)
+	if err != nil || len(words) > 0 || !structuredOutputRequested(target, args) {
+		return nil
+	}
+	return &UsageError{Err: fmt.Errorf("%q has no structured result: name a subcommand", target.CommandPath()), Cmd: target}
+}
+
 // positionalWords returns the non-flag words of args as cobra would
 // parse them for cmd. The help flag is left undefined in the probe, so a
 // help request surfaces as pflag.ErrHelp.
