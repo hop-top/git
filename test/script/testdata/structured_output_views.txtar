@@ -1,0 +1,112 @@
+# The views that used to refuse or print help under the structured output
+# modes render a document, or fail as a usage error with stdout empty.
+#
+# status in a plain worktree and outside any hub renders the status list
+# (one record, and an empty list). repair --list-backups and --undo render
+# one record per backup. Bare `git hop` and bare `git hop env` have no
+# result: they are usage errors, never help on stdout.
+#
+# The regression this pins: status exited 128 and repair --list-backups /
+# --undo exited 129 under --json / --format, and the bare root and env
+# printed their help on stdout with exit 0.
+
+# --- status outside any repository: an empty list ---
+mkdir $WORK/nowhere
+cd $WORK/nowhere
+exec git-hop status --json
+decode json stdout '#' 0
+exec git-hop status --format yaml
+decode yaml stdout '#' 0
+! stdout 'Not in a hub'
+
+# --- status in a plain worktree: one record ---
+exec git init $WORK/plain
+cd $WORK/plain
+exec git commit --allow-empty -m 'initial'
+exec git-hop status --json
+decode json stdout '#' 1
+decode json stdout 0.branch main
+decode json stdout 0.state Linked
+decode json stdout 0.status clean
+decode json stdout 0.path '~/plain$'
+! stdout 'On branch'
+exec git-hop status --format yaml
+decode yaml stdout 0.branch main
+exec git-hop status --porcelain
+stdout '^main\t-\tLinked\tclean\t\S+/plain$'
+
+# an uncommitted file makes the worktree dirty
+cp $WORK/note.txt $WORK/plain/note.txt
+exec git-hop status --json
+decode json stdout 0.status dirty
+
+# --- repair --list-backups / --undo: records ---
+exec git init --bare $WORK/org/repo.git
+exec git clone $WORK/org/repo.git $WORK/seed
+cd $WORK/seed
+exec git commit --allow-empty -m 'initial'
+exec git push origin main
+cd $WORK
+exec git-hop $WORK/org/repo.git hub
+cd $WORK/hub
+exec git-hop add feat/gone
+rm $WORK/hub/hops/feat/gone
+mkdir $WORK/data $WORK/.config/git-hop $WORK/.cache/git-hop
+
+# no backup yet: an empty list, not empty stdout
+exec git-hop repair --list-backups --json
+decode json stdout '#' 0
+
+exec git-hop repair
+exec git-hop repair --list-backups --json
+decode json stdout '#' 1
+decode json stdout 0.status backup
+decode json stdout 0.kind backup
+decode json stdout 0.backup '~^repair-'
+decode json stdout 0.timestamp '~Z$'
+decode json stdout 0.action_count
+decode json stdout 0.path '~/repair-'
+! stdout '\trepair-'
+exec git-hop repair --list-backups --format yaml
+decode yaml stdout 0.status backup
+exec git-hop repair --list-backups --porcelain
+stdout '^backup\t\S+/repair-\S+\tbackup\t\t$'
+# table mode keeps its prose
+exec git-hop repair --list-backups
+stdout '^repair-\S+\t\S+Z\t[0-9]+ action\(s\)$'
+
+# --undo restores and reports the backup it restored
+exec git-hop repair --list-backups --json
+cp stdout $WORK/backups.json
+exec git-hop repair --undo --json
+decode json stdout '#' 1
+decode json stdout 0.status restored
+decode json stdout 0.kind restore
+decode json stdout 0.backup '~^repair-'
+! stdout 'Restored'
+exec git-hop repair --undo --format yaml
+decode yaml stdout 0.status restored
+
+# --- bare root and bare env: usage errors, stdout empty ---
+exec sh -c 'git-hop --json; echo "exit=$?"'
+stdout '^exit=129$'
+! stdout 'Usage'
+stderr 'error'
+exec sh -c 'git-hop --format yaml; echo "exit=$?"'
+stdout '^exit=129$'
+! stdout 'Usage'
+exec sh -c 'git-hop env --json; echo "exit=$?"'
+stdout '^exit=129$'
+! stdout 'Usage'
+exec sh -c 'git-hop env --format json; echo "exit=$?"'
+stdout '^exit=129$'
+! stdout 'Usage'
+
+# the human views still show help
+exec git-hop
+stdout 'Usage'
+exec git-hop env
+stdout 'Usage:'
+
+-- note.txt --
+dirty

@@ -99,24 +99,31 @@ configuration, and resource usage.`,
 			return
 		}
 
-		// The worktree and no-hub views below have no structured shape.
-		// Refuse rather than exit 0 with an empty stdout.
-		if output.IsStructured() {
-			output.FatalCode(128, "not in a git-hop hub; structured status is only available inside one")
-		}
-
 		if unregistered {
 			output.Note("%s", unregisteredBareWorktreeHint(unregRoot))
+			if output.IsStructured() {
+				emitResult(cmd, []statusRecord{})
+			}
 			return
 		}
 
 		// Check if inside a worktree
 		// We can check if we are in a git worktree
 		if g.IsInsideWorkTree(cwd) {
+			if output.IsStructured() {
+				emitResult(cmd, plainWorktreeStatusRecords(fs, g, d, cwd))
+				return
+			}
 			showWorktreeStatus(fs, g, d, cwd)
 			return
 		}
 
+		// Nothing to report: the list is empty, and a script still gets
+		// a document.
+		if output.IsStructured() {
+			emitResult(cmd, []statusRecord{})
+			return
+		}
 		output.Info("Not in a hub or worktree.")
 	},
 }

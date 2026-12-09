@@ -160,6 +160,9 @@ func Execute() error {
 	applyGroupVisibility(args)
 	err := checkUnknownSubcommand(RootCmd, args)
 	if err == nil {
+		err = checkGroupHasSubcommand(RootCmd, args)
+	}
+	if err == nil {
 		err = RootCmd.Execute()
 	}
 	var ue *UsageError
@@ -273,6 +276,11 @@ attaches a fork:
 			if adminMode {
 				printAdminHelp(cmd)
 				os.Exit(0)
+			}
+			// Help is not a result: a script that asked for one gets a
+			// usage error, not prose on stdout.
+			if output.IsStructured() {
+				output.FatalCode(exitUsage, "a branch, URI or command is required: bare 'git hop' has no structured result")
 			}
 			cmd.Help()
 			os.Exit(0)

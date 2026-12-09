@@ -288,7 +288,7 @@ Path: /path/to/hub/hops/feature-x
 
 ## git hop
 
-With no arguments, prints help, as `git hop --help` does, and exits 0.
+With no arguments, prints help, as `git hop --help` does, and exits 0. Under `--json`, `--format` or `--porcelain` it is a usage error (exit 129): help is not a result.
 To see the worktrees, use [`git hop list`](#git-hop-list).
 
 Help lists the daily commands. The ones that diagnose and repair hubs and
@@ -1495,8 +1495,8 @@ git hop repair -n --porcelain
 |------|-------------|
 | `-n`, `--dry-run` | Preview the plan without mutating state |
 | `--porcelain` | Stable tab-separated output for scripts (also `--json` and `--format`: `json`, `yaml`, `csv`, `text`) |
-| `--undo[=<id>]` | Restore from backup (most recent if no id). Refused with exit 129 under `--json`/`--format`/`--porcelain` |
-| `--list-backups` | List available backups, one per line (id, timestamp, action count; tab-separated). Refused with exit 129 under `--json`/`--format`/`--porcelain` |
+| `--undo[=<id>]` | Restore from backup (most recent if no id). Under `--json`/`--format`/`--porcelain`, one record for the restored backup |
+| `--list-backups` | List available backups, one per line (id, timestamp, action count; tab-separated). Under `--json`/`--format`/`--porcelain`, one record per backup |
 | `--no-backup` | Skip the safety backup (requires `--force`) |
 | `--force-dirty` | Allow repair when worktrees have uncommitted changes |
 | `--force` | Bypass safety checks (combined with `--no-backup`) |

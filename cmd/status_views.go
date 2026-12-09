@@ -49,6 +49,39 @@ func targetStatusRecords(fs afero.Fs, g git.GitInterface, d *docker.Docker, hubP
 	return []statusRecord{r}
 }
 
+// plainWorktreeStatusRecords is the structured result of `git hop status`
+// in a worktree no hub lists: the one record of the worktree git reports
+// on. It has no hub, hence no base to compare against ("-"), and its
+// status is git's own: clean, or dirty when files are modified or
+// untracked. The Docker Compose containers of its docker-compose.yml are
+// listed the way status <branch> lists them.
+func plainWorktreeStatusRecords(fs afero.Fs, g git.GitInterface, d *docker.Docker, path string) []statusRecord {
+	root, err := g.GetRoot(path)
+	if err != nil {
+		output.Fatal("Failed to get git root: %v", err)
+	}
+	status, err := g.GetStatus(root)
+	if err != nil {
+		output.Fatal("Failed to get git status: %v", err)
+	}
+	r := statusRecord{
+		Branch: status.Branch,
+		Base:   "-",
+		State:  statusStateLinked,
+		Status: "clean",
+		Path:   root,
+	}
+	if !status.Clean {
+		r.Status = "dirty"
+	}
+	if exists, _ := afero.Exists(fs, filepath.Join(root, "docker-compose.yml")); exists {
+		if ps, err := d.ComposePs(root, ""); err == nil {
+			r.Services = parseComposePs(ps)
+		}
+	}
+	return []statusRecord{r}
+}
+
 // systemStatusRecords is the structured result of `git hop status --all`:
 // a status record for every worktree of every tracked repository, in
 // repository then branch order. The human view's summary (paths, counts,
