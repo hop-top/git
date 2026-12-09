@@ -88,6 +88,17 @@ func (h *Hub) ResolveBranchWorktree(g git.GitInterface, branch string) (BranchWo
 			listed = ParseWorktreeListPorcelain(out)
 		}
 	}
+	rec, keyed := h.Config.Branches[branch]
+	keyPath := ""
+	if keyed {
+		keyPath = config.ResolveWorktreePath(rec.Path, h.Path)
+		// The record keyed by branch answers unless git has another branch
+		// checked out at its path (the record is named after a branch that
+		// has since moved on).
+		if !holdsOtherBranch(listed, keyPath, branch) {
+			return BranchWorktree{Path: keyPath, Key: branch}, true
+		}
+	}
 	for _, wt := range listed {
 		if wt.Bare || wt.Branch != branch || state.SamePath(wt.Path, h.Path) {
 			continue
@@ -100,11 +111,21 @@ func (h *Hub) ResolveBranchWorktree(g git.GitInterface, branch string) (BranchWo
 		}
 		return BranchWorktree{Path: path, Key: key, CheckedOut: true}, true
 	}
-	rec, ok := h.Config.Branches[branch]
-	if !ok {
+	if !keyed {
 		return BranchWorktree{}, false
 	}
-	return BranchWorktree{Path: config.ResolveWorktreePath(rec.Path, h.Path), Key: branch}, true
+	return BranchWorktree{Path: keyPath, Key: branch}, true
+}
+
+// holdsOtherBranch reports whether git lists a worktree at path with a
+// branch other than branch checked out.
+func holdsOtherBranch(listed []PorcelainWorktree, path, branch string) bool {
+	for _, wt := range listed {
+		if !wt.Bare && wt.Branch != "" && wt.Branch != branch && state.SamePath(wt.Path, path) {
+			return true
+		}
+	}
+	return false
 }
 
 // keyForPath is the hop.json key of the record whose directory is path,
