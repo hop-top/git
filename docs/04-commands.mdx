@@ -625,6 +625,14 @@ branch is not merged into 'main' (base), and worktree has uncommitted changes ..
 merged into 'origin/main' (default), not pushed, clean
 ```
 
+A refusal against a local default branch that is behind its `origin/<default>`
+says so, and suggests `git fetch` and updating the default branch before
+`--force`: the branch may have been merged on origin since.
+
+```text
+branch is not merged into 'next' (default), and 'next' is behind 'origin/next'; if it was merged on origin, run 'git fetch' and update 'next' first; pass --force ...
+```
+
 | Branch state | Required flags |
 |--------------|----------------|
 | Merged into its base, clean | (none — silent pass) |

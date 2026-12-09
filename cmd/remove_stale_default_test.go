@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -110,4 +111,37 @@ func TestStatus_MergedIntoOriginAheadOfLocalDefault(t *testing.T) {
 
 	assert.Equal(t, "merged", getBranchSyncStatus(g, dir, "feat", "next"))
 	assert.Equal(t, "1 ahead", getBranchSyncStatus(g, dir, "other", "next"))
+}
+
+// A refusal against a local default branch that lags origin's says so and
+// suggests fetching before --force.
+func TestRemoveGate_LocalDefaultBehindOriginSuggestsFetchBeforeForce(t *testing.T) {
+	dir := staleLocalDefaultRepo(t)
+	g := git.New()
+	target := resolveMergeTargetFor(g, dir, remoteOnlyDefaultHub("next"), config.HubBranch{}, "", "other")
+
+	s := inspectRemoveSafety(afero.NewOsFs(), g, dir, dir, "other", target)
+	require.False(t, s.Merged)
+	err := removeGate(s, false, false)
+	require.Error(t, err)
+
+	msg := err.Error()
+	assert.Contains(t, msg, "'next' is behind 'origin/next'")
+	require.Contains(t, msg, "git fetch")
+	assert.Less(t, strings.Index(msg, "git fetch"), strings.Index(msg, "--force"),
+		"fetching is suggested before --force: %s", msg)
+}
+
+// A default branch level with origin's gets no fetch advice.
+func TestRemoveGate_LocalDefaultLevelWithOriginHasNoFetchAdvice(t *testing.T) {
+	dir := staleLocalDefaultRepo(t)
+	gitRun(t, dir, "update-ref", "refs/heads/next", "refs/remotes/origin/next")
+	g := git.New()
+	target := resolveMergeTargetFor(g, dir, remoteOnlyDefaultHub("next"), config.HubBranch{}, "", "other")
+
+	s := inspectRemoveSafety(afero.NewOsFs(), g, dir, dir, "other", target)
+	err := removeGate(s, false, false)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "git fetch")
+	assert.NotContains(t, err.Error(), "behind")
 }
