@@ -49,7 +49,9 @@ func checkHub(fs afero.Fs, g git.GitInterface, cwd string, opts doctorOpts, r *d
 		r.fixableIssue(doctorCheckHub, hopspacePath, "hopspace does not exist")
 		createMissingHopspace(fs, hub, hubPath, hopspacePath, opts, r)
 	default:
+		checkRecordNames(fs, g, hub, hopspacePath, opts, r)
 		reconcileHopspaceBranches(fs, hub, hubPath, hopspacePath, opts, r)
+		checkStaleExists(fs, hub, hopspacePath, opts, r)
 		checkGoneHubRecords(fs, hubPath, hopspacePath, opts, r)
 	}
 
