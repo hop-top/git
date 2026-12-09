@@ -148,7 +148,7 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 	// Trust the new worktree's mise config when its source's is
 	// trusted and the same (mise.local.toml may have just been
 	// copied), before the set-up and hooks below run mise. Never fatal.
-	trustWorktreeMise(execMise{}, p.MiseMode, forkSource(fs, hub, p.Start), worktreePath)
+	trustWorktreeMise(execMise{}, p.MiseMode, forkSource(fs, p.Git, hub, p.Start), worktreePath)
 
 	// Environment and shared deps before post-worktree-add, so the hook
 	// finds .env, the compose override and linked deps. Never fatal.

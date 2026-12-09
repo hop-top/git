@@ -34,7 +34,7 @@ import (
 // is a raw SHA, a tag, or a branch with no worktree has no "source
 // worktree" to speak of; guessing at an unrelated one would copy a
 // stranger's .env into the new tree. The caller skips copying and says so.
-func resolveCopySource(fs afero.Fs, hub *hop.Hub, startPoint string) string {
+func resolveCopySource(fs afero.Fs, g git.GitInterface, hub *hop.Hub, startPoint string) string {
 	var candidates []string
 
 	startPoint = startPointBranch(startPoint)
@@ -51,11 +51,11 @@ func resolveCopySource(fs afero.Fs, hub *hop.Hub, startPoint string) string {
 		if name == "" {
 			continue
 		}
-		b, ok := hub.Config.Branches[name]
-		if !ok || b.Path == "" {
+		wt, ok := hub.ResolveBranchWorktree(g, name)
+		if !ok || wt.Path == "" {
 			continue
 		}
-		path := config.ResolveWorktreePath(b.Path, hub.Path)
+		path := wt.Path
 		if exists, err := afero.DirExists(fs, path); err == nil && exists {
 			return path
 		}
@@ -66,11 +66,11 @@ func resolveCopySource(fs afero.Fs, hub *hop.Hub, startPoint string) string {
 // forkSource is the worktree the new one forks from: the one the
 // start-point came from (cwd), else resolveCopySource's pick. "" when
 // there is none.
-func forkSource(fs afero.Fs, hub *hop.Hub, start addStartPoint) string {
+func forkSource(fs afero.Fs, g git.GitInterface, hub *hop.Hub, start addStartPoint) string {
 	if start.Source != "" {
 		return start.Source
 	}
-	return resolveCopySource(fs, hub, start.Spec)
+	return resolveCopySource(fs, g, hub, start.Spec)
 }
 
 // copyIgnoredIntoWorktree seeds dstWorktree with the git-ignored local
@@ -108,7 +108,7 @@ func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath,
 		return
 	}
 
-	srcWorktree := forkSource(fs, hub, start)
+	srcWorktree := forkSource(fs, g, hub, start)
 	if srcWorktree == "" {
 		output.Warn("could not determine a source worktree to copy ignored files from; skipping (disable this message with 'git config %s false')",
 			config.KeyAddCopyIgnored)

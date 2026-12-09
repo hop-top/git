@@ -162,7 +162,7 @@ func TestUpdateCurrentToDefault_CreatorFailureDropsDanglingCurrent(t *testing.T)
 
 	var err error
 	_, stderr := captureStreams(t, func() {
-		err = updateCurrentToDefault(fs, hub, hubPath, func(*hop.Hub, string) error {
+		err = updateCurrentToDefault(fs, git.New(), hub, hubPath, func(*hop.Hub, string) error {
 			return errors.New("disk on fire")
 		})
 	})
@@ -184,7 +184,7 @@ func TestUpdateCurrentToDefault_LiveCurrentCreatesNothing(t *testing.T) {
 	require.NoError(t, hub.RemoveBranch("feat"))
 
 	called := false
-	err := updateCurrentToDefault(fs, hub, hubPath, func(*hop.Hub, string) error {
+	err := updateCurrentToDefault(fs, git.New(), hub, hubPath, func(*hop.Hub, string) error {
 		called = true
 		return nil
 	})

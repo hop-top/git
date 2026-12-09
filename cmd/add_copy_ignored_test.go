@@ -35,7 +35,7 @@ func TestResolveCopySource_DefaultStartPointUsesDefaultBranch(t *testing.T) {
 	hub := newTestHub(t, fs, "main", "main", "other")
 
 	for _, sp := range []string{"", hop.StartPointDefaultBranch} {
-		got := resolveCopySource(fs, hub, sp)
+		got := resolveCopySource(fs, nil, hub, sp)
 		want := filepath.Join("/hub", "hops", "main")
 		if got != want {
 			t.Errorf("startPoint %q: got %q, want %q", sp, got, want)
@@ -49,7 +49,7 @@ func TestResolveCopySource_ExplicitStartPointWins(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	hub := newTestHub(t, fs, "main", "main", "feature-x")
 
-	got := resolveCopySource(fs, hub, "feature-x")
+	got := resolveCopySource(fs, nil, hub, "feature-x")
 	want := filepath.Join("/hub", "hops", "feature-x")
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -64,7 +64,7 @@ func TestResolveCopySource_UncheckedOutStartPointFallsBackToDefault(t *testing.T
 	hub := newTestHub(t, fs, "main", "main")
 
 	for _, sp := range []string{"deadbeef", "v1.2.3", "branch-without-worktree"} {
-		got := resolveCopySource(fs, hub, sp)
+		got := resolveCopySource(fs, nil, hub, sp)
 		want := filepath.Join("/hub", "hops", "main")
 		if got != want {
 			t.Errorf("startPoint %q: got %q, want %q", sp, got, want)
@@ -78,7 +78,7 @@ func TestResolveCopySource_InitialUsesDefaultBranch(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	hub := newTestHub(t, fs, "main", "main")
 
-	got := resolveCopySource(fs, hub, hop.StartPointInitial)
+	got := resolveCopySource(fs, nil, hub, hop.StartPointInitial)
 	if want := filepath.Join("/hub", "hops", "main"); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -90,7 +90,7 @@ func TestResolveCopySource_UnresolvableReturnsEmpty(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	hub := newTestHub(t, fs, "main") // registered nothing
 
-	if got := resolveCopySource(fs, hub, "whatever"); got != "" {
+	if got := resolveCopySource(fs, nil, hub, "whatever"); got != "" {
 		t.Errorf("got %q, want empty so the caller skips with a message", got)
 	}
 }
@@ -103,7 +103,7 @@ func TestResolveCopySource_MissingDirectoryNotUsed(t *testing.T) {
 	// Register a branch but never create its directory.
 	hub.Config.Branches["ghost"] = config.HubBranch{Path: filepath.Join("hops", "ghost")}
 
-	got := resolveCopySource(fs, hub, "ghost")
+	got := resolveCopySource(fs, nil, hub, "ghost")
 	if want := filepath.Join("/hub", "hops", "main"); got != want {
 		t.Errorf("got %q, want fallback to %q", got, want)
 	}

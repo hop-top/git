@@ -25,7 +25,13 @@ The `current` symlink updates automatically whenever you run:
 - `git hop clone <uri>` - Clone repository
 - `git hop init` - Initialize repository
 
-`git hop remove` points `current` at the default branch's worktree.
+`git hop remove` points `current` at the default branch's worktree: the one
+`git worktree list` shows with the default branch checked out, whatever name
+`hop.json` records it under (a default branch renamed after its worktree was
+made, say `next` checked out in `hops/main`); failing that, the record keyed by
+the default branch. `git hop <branch>`, `git hop merge`, `git hop status
+<branch>` and `git hop add`'s copy source find worktrees the same way. A record
+whose directory has another branch checked out is not that branch's worktree.
 
 When the default branch has no worktree (it exists only as a local branch
 without one, or as `origin/<default>`) and `current` pointed at the worktree
@@ -40,7 +46,9 @@ If the worktree cannot be created (the default branch exists neither locally
 nor on origin, its path is occupied, a hook fails), the removal still
 succeeds: `remove` warns with the reason and drops `current` rather than
 leave it dangling. A `current` that still resolves to another worktree is
-left as it is, and `remove` warns that the default branch is not in the hub.
+left as it is, and `remove` warns that the default branch is not in the hub,
+naming what it looked for: a worktree with the branch checked out and a
+`hop.json` record keyed by it.
 
 `git hop remove --dry-run` says `Would create worktree for default branch
 '<default>' and point 'current' at it` and creates nothing.

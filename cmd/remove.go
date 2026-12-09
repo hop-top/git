@@ -148,6 +148,13 @@ $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/, and a hint says where.
 
 			// A worktree made with plain git is in git's registry, not
 			// hop.json: remove it all the same, under its branch name.
+			// A record named after another branch than the one checked
+			// out in it is removed under the checked-out branch's name too.
+			if _, ok := hub.Config.Branches[target]; !ok {
+				if wt, ok := hub.ResolveBranchWorktree(g, target); ok && wt.Key != "" {
+					target = wt.Key
+				}
+			}
 			if _, ok := hub.Config.Branches[target]; !ok {
 				if wt, found := findUnregisteredWorktree(fs, g, hub, hubPath, cwd, target); found {
 					target = wt.key()
@@ -161,8 +168,8 @@ $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/, and a hint says where.
 					output.FatalCode(exitUsage, "--delete-volumes applies only to removing a hub")
 				}
 				// Guard: cannot remove the default branch
-				if target == hub.Config.Repo.DefaultBranch {
-					output.Fatal("Cannot remove the default branch '%s'.", target)
+				if isDefaultWorktreeKey(g, hub, target) {
+					output.Fatal("Cannot remove the default branch '%s'.", hub.Config.Repo.DefaultBranch)
 				}
 
 				// Guard: cannot remove worktree while inside it
@@ -307,6 +314,18 @@ func resolveConfirmation(confirmed bool, err error) bool {
 	return true
 }
 
+// isDefaultWorktreeKey reports whether the hop.json record keyed key is
+// the default branch's worktree: keyed by the default branch's name, or
+// holding it checked out under another name.
+func isDefaultWorktreeKey(g git.GitInterface, hub *hop.Hub, key string) bool {
+	def := hub.Config.Repo.DefaultBranch
+	if key == def {
+		return true
+	}
+	wt, ok := hub.ResolveBranchWorktree(g, def)
+	return ok && wt.Key == key
+}
+
 // updateCurrentToDefault updates the "current" symlink to point to the defaultBranch worktree.
 // Called after removing a branch so the symlink stays valid.
 //
@@ -317,17 +336,21 @@ func resolveConfirmation(confirmed bool, err error) bool {
 // dropped with a warning naming the reason: a missing link is valid, a
 // dangling one breaks every consumer that follows it. A link that still
 // resolves is left alone.
-func updateCurrentToDefault(fs afero.Fs, hub *hop.Hub, hubPath string, create defaultWorktreeCreator) error {
+//
+// The default branch's worktree is the one git reports it checked out in,
+// whatever hop.json calls it (hub.ResolveBranchWorktree).
+func updateCurrentToDefault(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath string, create defaultWorktreeCreator) error {
 	defaultBranch := hub.Config.Repo.DefaultBranch
-	branchCfg, ok := hub.Config.Branches[defaultBranch]
+	wt, ok := hub.ResolveBranchWorktree(g, defaultBranch)
 	if !ok {
 		if currentDangles(fs, hubPath) {
 			return createDefaultOrDropCurrent(fs, hub, hubPath, create)
 		}
-		return fmt.Errorf("default branch %q not found in hub", defaultBranch)
+		return fmt.Errorf("default branch %q not found in hub: no worktree has it checked out "+
+			"(git worktree list) and hop.json has no record keyed %q; "+
+			"'git hop doctor' reports records named after another branch", defaultBranch, defaultBranch)
 	}
-	defaultPath := config.ResolveWorktreePath(branchCfg.Path, hubPath)
-	return hop.UpdateCurrentSymlink(fs, hubPath, defaultPath)
+	return hop.UpdateCurrentSymlink(fs, hubPath, wt.Path)
 }
 
 // createDefaultOrDropCurrent makes the default branch's worktree and
@@ -437,7 +460,7 @@ func removeBranchWorktreeOpts(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hub
 	// The branch the worktree holds is read before anything runs in it: a
 	// git flow finish (the detector's pre-remove) leaves the worktree on
 	// the branch it merged into, which is not the one to delete.
-	absBasePath := removalBasePath(fs, hub, hubPath, branch)
+	absBasePath := removalBasePath(fs, g, hub, hubPath, branch)
 	localBranch := resolveWorktreeBranch(g, absBasePath, worktreePath, branch)
 
 	// Create detector manager and register detectors
@@ -534,7 +557,7 @@ func removeBranchWorktreeOpts(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hub
 	}
 
 	// Update current symlink to point back to defaultBranch worktree
-	if err := updateCurrentToDefault(fs, hub, hubPath, newDefaultWorktreeCreator(fs, g)); err != nil {
+	if err := updateCurrentToDefault(fs, g, hub, hubPath, newDefaultWorktreeCreator(fs, g)); err != nil {
 		output.Warn("Failed to update current symlink: %v", err)
 	}
 
@@ -568,10 +591,10 @@ func removeBranchWorktreeOpts(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hub
 // worktree, else any other worktree of the hub that is on disk, else
 // hubPath itself (the bare repository), so git always has a working
 // directory even when every recorded worktree is missing.
-func removalBasePath(fs afero.Fs, hub *hop.Hub, hubPath, branch string) string {
+func removalBasePath(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath, branch string) string {
 	candidates := []string{}
-	if mainBranch, exists := hub.Config.Branches[hub.Config.Repo.DefaultBranch]; exists {
-		candidates = append(candidates, config.ResolveWorktreePath(mainBranch.Path, hubPath))
+	if wt, ok := hub.ResolveBranchWorktree(g, hub.Config.Repo.DefaultBranch); ok {
+		candidates = append(candidates, wt.Path)
 	}
 	for bn, bc := range hub.Config.Branches {
 		if bn != branch && bc.Path != "" {
@@ -658,12 +681,17 @@ func (c mergedCandidate) adopt(hub *hop.Hub) {
 // The hub map is read but never mutated here — callers act on a stable
 // snapshot.
 func collectMergedCandidates(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath, cwd, override string) (toRemove []mergedCandidate, skipped []mergedCandidate) {
+	defaultKey := ""
+	if wt, ok := hub.ResolveBranchWorktree(g, hub.Config.Repo.DefaultBranch); ok {
+		defaultKey = wt.Key
+	}
 	defaultBranch := hub.Config.Repo.DefaultBranch
 	absCwd, _ := filepath.Abs(cwd)
 
 	for branch, branchCfg := range hub.Config.Branches {
-		// Skip the default branch unconditionally.
-		if branch == defaultBranch {
+		// Skip the default branch unconditionally, under whatever name
+		// hop.json records its worktree.
+		if branch == defaultBranch || branch == defaultKey {
 			continue
 		}
 

@@ -219,7 +219,7 @@ will skip, each with its reason (built-in default, hop.add.copyIgnoredExclude,
 				task:          taskID,
 				envStart:      envStart,
 				miseTrust:     miseMode,
-				miseSource:    forkSource(fs, hub, start),
+				miseSource:    forkSource(fs, g, hub, start),
 				copyPreview: func() {
 					previewCopyIgnored(fs, g, hub, hopspacePath, worktreePath, start, globalConfig,
 						config.NewGitConfig(), copyIgnoredOverride(cmd, addCopyIgnoredFlag, addNoCopyIgnoredFlag))

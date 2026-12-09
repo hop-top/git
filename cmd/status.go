@@ -514,6 +514,7 @@ func showTargetStatus(fs afero.Fs, d *docker.Docker, hubPath, target string) {
 		output.Fatal("Failed to load hub: %v", err)
 	}
 
+	target = recordKeyForBranch(git.New(), hub, target)
 	branch, ok := hub.Config.Branches[target]
 	if !ok {
 		output.Fatal("Branch %s not found in hub", target)
