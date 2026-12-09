@@ -1361,6 +1361,20 @@ backup is itself a change.
 `--dry-run` on its own (without `--fix`) changes nothing either way: a
 doctor run that is not repairing never mutates.
 
+#### Records named after another branch
+
+A `hop.json` record is keyed by a branch, and doctor compares the key with
+the branch `git worktree list` shows checked out at the record's path. A
+default branch renamed after its worktree was made leaves such a record:
+`next` checked out in `hops/main`, recorded as `main`. Doctor reports it, and
+`--fix` rekeys the record to the checked-out branch; the directory is not
+renamed. A checked-out branch that already has a record of its own is
+reported and left. Fork worktrees (named for their fork) and detached
+worktrees are skipped.
+
+Doctor also reports a record marked `exists=false` whose worktree directory
+is there; `--fix` marks it as existing.
+
 #### Worktrees missing on disk
 
 When `--fix` finds a hub branch whose worktree directory is gone (for

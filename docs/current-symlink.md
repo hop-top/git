@@ -48,7 +48,8 @@ succeeds: `remove` warns with the reason and drops `current` rather than
 leave it dangling. A `current` that still resolves to another worktree is
 left as it is, and `remove` warns that the default branch is not in the hub,
 naming what it looked for: a worktree with the branch checked out and a
-`hop.json` record keyed by it.
+`hop.json` record keyed by it. `git hop doctor` reports a record keyed by a
+branch other than the one checked out at its path, and `doctor --fix` rekeys it.
 
 `git hop remove --dry-run` says `Would create worktree for default branch
 '<default>' and point 'current' at it` and creates nothing.
