@@ -126,7 +126,6 @@ func TestCommandIsDryRun(t *testing.T) {
 func TestWithEventSink_TeesToFileAndSubscribers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.jsonl")
 	b := withEventSink(bus.New(), path, nil)
-	defer func() { _ = b.Close(context.Background()) }()
 
 	delivered := 0
 	b.Subscribe(string(events.WorktreeCreated), func(context.Context, bus.Event) error {
@@ -139,6 +138,10 @@ func TestWithEventSink_TeesToFileAndSubscribers(t *testing.T) {
 	}
 	if delivered != 1 {
 		t.Errorf("subscriber deliveries = %d, want 1", delivered)
+	}
+	// Sinks drain on their own queue; Close waits for them to flush.
+	if err := b.Close(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -160,12 +163,13 @@ func TestWithEventSink_FailureIsReportedNotReturned(t *testing.T) {
 	b := withEventSink(bus.New(), filepath.Join(blocker, "events.jsonl"), func(err error) {
 		reported = append(reported, err)
 	})
-	defer func() { _ = b.Close(context.Background()) }()
 
 	if err := b.Publish(context.Background(), bus.NewEvent(events.WorktreeCreated, events.Source,
 		events.WorktreeEvent{})); err != nil {
 		t.Fatalf("Publish returned sink error: %v", err)
 	}
+	// Sink errors surface from the sink's own worker; Close waits for it.
+	_ = b.Close(context.Background())
 	if len(reported) != 1 {
 		t.Fatalf("reported %d errors, want 1", len(reported))
 	}
@@ -217,6 +221,8 @@ func TestAttachEventSinks(t *testing.T) {
 				events.WorktreeEvent{Branch: "x"})); err != nil {
 				t.Fatal(err)
 			}
+			// Sinks drain asynchronously; Close flushes them.
+			_ = EventBus.Close(context.Background())
 			_, err := os.Stat(sinkPath)
 			if got := err == nil; got != tc.wantFile {
 				t.Errorf("sink file exists = %v, want %v", got, tc.wantFile)
