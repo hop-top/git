@@ -18,25 +18,25 @@ Aliases:
   init, setup, install
 
 Flags:
-  -n, --dry-run           Show conversion steps without executing
-      --enable-chdir      Install shell integration for automatic directory switching after hop commands
-      --force             Convert even with uncommitted changes (DANGEROUS; a backup is still taken); with --restore, move what occupies the original location aside (never deleted)
-  -h, --help              help for init
-      --hooks string      mirror committed .git-hop/hooks/ into hopspace: symlink|copy|prompt|none (overrides --no-hooks)
-      --hooks-overwrite   overwrite an existing hopspace hook with different content (symlink/copy modes)
-      --keep-backup       Preserve backup after successful conversion (default: hop.backup.keepBackup)
-      --no-hooks          Skip hooks: no .git-hop/hooks/ directory, no lifecycle hook runs
-      --no-prompt         Skip the interactive menu and convert non-interactively (bare unless --regular)
-      --regular           Convert to a regular repo + worktrees instead of bare (with --no-prompt)
-      --restore string    Restore a conversion backup to the location it was taken from (manual rollback)
+  -n, --dry-run[=true|false]           Show conversion steps without executing
+      --enable-chdir[=true|false]      Install shell integration for automatic directory switching after hop commands
+      --force[=true|false]             Convert even with uncommitted changes (DANGEROUS; a backup is still taken); with --restore, move what occupies the original location aside (never deleted)
+  -h, --help[=true|false]              help for init
+      --hooks string                   mirror committed .git-hop/hooks/ into hopspace: symlink|copy|prompt|none (overrides --no-hooks)
+      --hooks-overwrite[=true|false]   overwrite an existing hopspace hook with different content (symlink/copy modes)
+      --keep-backup[=true|false]       Preserve backup after successful conversion (default: hop.backup.keepBackup)
+      --no-hooks[=true|false]          Skip hooks: no .git-hop/hooks/ directory, no lifecycle hook runs
+      --no-prompt[=true|false]         Skip the interactive menu and convert non-interactively (bare unless --regular)
+      --regular[=true|false]           Convert to a regular repo + worktrees instead of bare (with --no-prompt)
+      --restore string                 Restore a conversion backup to the location it was taken from (manual rollback)
 
 Global Flags:
-      --format string   Output format (csv, human, json, table, text, yaml) (default "table")
-  -g, --global          use global hopspace in $GIT_HOP_DATA_HOME (default: local)
-      --json            output in JSON format
-      --no-color        Disable ANSI color
-      --no-hints        Suppress next-step hints after command output
-      --offline         Disable network access. Highest-precedence override: flips off per-command network opt-ins (peer discovery, sync, GitHub, push). Enforced beneath net/http and any client routed through netpolicy.GuardDial; loopback and diagnostics stay exempt.
-      --porcelain       machine-readable output
-  -q, --quiet           Suppress non-essential output
-  -V, --verbose count   Increase log verbosity (-V=debug, -VV=trace)
+      --format string            Output format (csv, human, json, table, text, yaml) (default "table")
+  -g, --global[=true|false]      use global hopspace in $GIT_HOP_DATA_HOME (default: local)
+      --json[=true|false]        output in JSON format
+      --no-color[=true|false]    Disable ANSI color
+      --no-hints[=true|false]    Suppress next-step hints after command output
+      --offline[=true|false]     Disable network access
+      --porcelain[=true|false]   machine-readable output
+  -q, --quiet[=true|false]       Suppress non-essential output
+  -V, --verbose count            Increase log verbosity (-V=debug, -VV=trace)

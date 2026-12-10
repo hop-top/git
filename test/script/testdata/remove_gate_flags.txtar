@@ -83,7 +83,7 @@ stdout 'not merged, pushed to origin, clean +--force$'
 stdout 'not merged, pushed, uncommitted or untracked +--force --no-verify$'
 stdout 'not merged, not pushed +--force --no-verify$'
 stdout 'merged, uncommitted or untracked files +--no-verify$'
-stdout '--no-verify .*does NOT bypass the not-merged check'
+stdout '--no-verify\[=true\|false\] .*does NOT bypass the not-merged check'
 
 # --- the reported case: --no-verify does not unlock an unmerged branch ---
 ! exec git-hop remove feat/pushed --no-verify --no-prompt

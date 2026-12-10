@@ -108,27 +108,27 @@ Aliases:
   add, create, new
 
 Flags:
-      --copy-ignored      copy git-ignored files from the source worktree into the new one (default true)
-      --env-start         start the new worktree's environment (default: hop.env.autoStart)
-      --fetch             fetch origin before resolving the start-point (default: when it is an origin ref)
-      --from string       start-point: ref, SHA, or cwd|default-branch|origin-default|initial (default: hop.add.defaultStartPoint, else cwd); an existing branch is fast-forwarded to it
-  -h, --help              help for add
-      --mise-trust        trust the new worktree's mise config whenever it has one (default: hop.add.miseTrust, auto)
-      --no-copy-ignored   do not copy git-ignored files into the new worktree
-      --no-env-start      do not start the new worktree's environment
-      --no-fetch          do not fetch origin before resolving the start-point
-      --no-mise-trust     do not trust the new worktree's mise config
-      --task string       record a task id for the worktree (metadata only); without <branch>, derive the branch from the task via tlc
+      --copy-ignored[=true|false]      copy git-ignored files from the source worktree into the new one (default true)
+      --env-start[=true|false]         start the new worktree's environment (default: hop.env.autoStart)
+      --fetch[=true|false]             fetch origin before resolving the start-point (default: when it is an origin ref)
+      --from string                    start-point: ref, SHA, or cwd|default-branch|origin-default|initial (default: hop.add.defaultStartPoint, else cwd); an existing branch is fast-forwarded to it
+  -h, --help[=true|false]              help for add
+      --mise-trust[=true|false]        trust the new worktree's mise config whenever it has one (default: hop.add.miseTrust, auto)
+      --no-copy-ignored[=true|false]   do not copy git-ignored files into the new worktree
+      --no-env-start[=true|false]      do not start the new worktree's environment
+      --no-fetch[=true|false]          do not fetch origin before resolving the start-point
+      --no-mise-trust[=true|false]     do not trust the new worktree's mise config
+      --task string                    record a task id for the worktree (metadata only); without <branch>, derive the branch from the task via tlc
 
 Global Flags:
-  -n, --dry-run         preview changes without applying
-      --force           bypass safety checks
-      --format string   Output format (csv, human, json, table, text, yaml) (default "table")
-  -g, --global          use global hopspace in $GIT_HOP_DATA_HOME (default: local)
-      --json            output in JSON format
-      --no-color        Disable ANSI color
-      --no-hints        Suppress next-step hints after command output
-      --offline         Disable network access. Highest-precedence override: flips off per-command network opt-ins (peer discovery, sync, GitHub, push). Enforced beneath net/http and any client routed through netpolicy.GuardDial; loopback and diagnostics stay exempt.
-      --porcelain       machine-readable output
-  -q, --quiet           Suppress non-essential output
-  -V, --verbose count   Increase log verbosity (-V=debug, -VV=trace)
+  -n, --dry-run[=true|false]     preview changes without applying
+      --force[=true|false]       bypass safety checks
+      --format string            Output format (csv, human, json, table, text, yaml) (default "table")
+  -g, --global[=true|false]      use global hopspace in $GIT_HOP_DATA_HOME (default: local)
+      --json[=true|false]        output in JSON format
+      --no-color[=true|false]    Disable ANSI color
+      --no-hints[=true|false]    Suppress next-step hints after command output
+      --offline[=true|false]     Disable network access
+      --porcelain[=true|false]   machine-readable output
+  -q, --quiet[=true|false]       Suppress non-essential output
+  -V, --verbose count            Increase log verbosity (-V=debug, -VV=trace)

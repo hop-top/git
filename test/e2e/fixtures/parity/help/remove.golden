@@ -55,24 +55,24 @@ Aliases:
   remove, rm, delete, del
 
 Flags:
-      --base string      Branch to check every candidate's merge against, in place of each worktree's own base (compareBranch, then the default branch, when it has none)
-      --delete-remote    Also delete the branch on origin; without it removal stays local and never contacts the network
-      --delete-volumes   Removing a hub, also delete its volume data; without it the data is kept, moved aside under the data home
-  -h, --help             help for remove
-      --keep-branch      Keep the local branch after removing its worktree; without it the branch goes with the worktree (default via hop.remove.keepBranch)
-      --merged           Remove all worktrees whose branch is merged into the branch it was made from (its base; see --base) (skips the default branch itself and the active worktree)
-      --no-prompt        Skip the confirmation prompt only; does NOT bypass the safety gate
-      --no-verify        Allow removal despite uncommitted/untracked files or unpushed commits; does NOT bypass the not-merged check (needs --force)
+      --base string                   Branch to check every candidate's merge against, in place of each worktree's own base (compareBranch, then the default branch, when it has none)
+      --delete-remote[=true|false]    Also delete the branch on origin; without it removal stays local and never contacts the network
+      --delete-volumes[=true|false]   Removing a hub, also delete its volume data; without it the data is kept, moved aside under the data home
+  -h, --help[=true|false]             help for remove
+      --keep-branch[=true|false]      Keep the local branch after removing its worktree; without it the branch goes with the worktree (default via hop.remove.keepBranch)
+      --merged[=true|false]           Remove all worktrees whose branch is merged into the branch it was made from (its base; see --base) (skips the default branch itself and the active worktree)
+      --no-prompt[=true|false]        Skip the confirmation prompt only; does NOT bypass the safety gate
+      --no-verify[=true|false]        Allow removal despite uncommitted/untracked files or unpushed commits; does NOT bypass the not-merged check (needs --force)
 
 Global Flags:
-  -n, --dry-run         preview changes without applying
-      --force           bypass safety checks
-      --format string   Output format (csv, human, json, table, text, yaml) (default "table")
-  -g, --global          use global hopspace in $GIT_HOP_DATA_HOME (default: local)
-      --json            output in JSON format
-      --no-color        Disable ANSI color
-      --no-hints        Suppress next-step hints after command output
-      --offline         Disable network access. Highest-precedence override: flips off per-command network opt-ins (peer discovery, sync, GitHub, push). Enforced beneath net/http and any client routed through netpolicy.GuardDial; loopback and diagnostics stay exempt.
-      --porcelain       machine-readable output
-  -q, --quiet           Suppress non-essential output
-  -V, --verbose count   Increase log verbosity (-V=debug, -VV=trace)
+  -n, --dry-run[=true|false]     preview changes without applying
+      --force[=true|false]       bypass safety checks
+      --format string            Output format (csv, human, json, table, text, yaml) (default "table")
+  -g, --global[=true|false]      use global hopspace in $GIT_HOP_DATA_HOME (default: local)
+      --json[=true|false]        output in JSON format
+      --no-color[=true|false]    Disable ANSI color
+      --no-hints[=true|false]    Suppress next-step hints after command output
+      --offline[=true|false]     Disable network access
+      --porcelain[=true|false]   machine-readable output
+  -q, --quiet[=true|false]       Suppress non-essential output
+  -V, --verbose count            Increase log verbosity (-V=debug, -VV=trace)

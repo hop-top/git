@@ -12,19 +12,19 @@ Usage:
   git-hop merge [source-branch] <into-branch> [flags]
 
 Flags:
-      --delete-remote   Also delete the source branch on origin; without it merge stays local and never contacts the network (default via hop.merge.deleteRemote)
-  -h, --help            help for merge
-      --no-ff           Create a merge commit even when fast-forward is possible
+      --delete-remote[=true|false]   Also delete the source branch on origin; without it merge stays local and never contacts the network (default via hop.merge.deleteRemote)
+  -h, --help[=true|false]            help for merge
+      --no-ff[=true|false]           Create a merge commit even when fast-forward is possible
 
 Global Flags:
-  -n, --dry-run         preview changes without applying
-      --force           bypass safety checks
-      --format string   Output format (csv, human, json, table, text, yaml) (default "table")
-  -g, --global          use global hopspace in $GIT_HOP_DATA_HOME (default: local)
-      --json            output in JSON format
-      --no-color        Disable ANSI color
-      --no-hints        Suppress next-step hints after command output
-      --offline         Disable network access. Highest-precedence override: flips off per-command network opt-ins (peer discovery, sync, GitHub, push). Enforced beneath net/http and any client routed through netpolicy.GuardDial; loopback and diagnostics stay exempt.
-      --porcelain       machine-readable output
-  -q, --quiet           Suppress non-essential output
-  -V, --verbose count   Increase log verbosity (-V=debug, -VV=trace)
+  -n, --dry-run[=true|false]     preview changes without applying
+      --force[=true|false]       bypass safety checks
+      --format string            Output format (csv, human, json, table, text, yaml) (default "table")
+  -g, --global[=true|false]      use global hopspace in $GIT_HOP_DATA_HOME (default: local)
+      --json[=true|false]        output in JSON format
+      --no-color[=true|false]    Disable ANSI color
+      --no-hints[=true|false]    Suppress next-step hints after command output
+      --offline[=true|false]     Disable network access
+      --porcelain[=true|false]   machine-readable output
+  -q, --quiet[=true|false]       Suppress non-essential output
+  -V, --verbose count            Increase log verbosity (-V=debug, -VV=trace)

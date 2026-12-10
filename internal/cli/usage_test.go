@@ -119,7 +119,7 @@ func TestUsageBlock(t *testing.T) {
 	}{
 		{"leaf with options", show,
 			"usage: git hop show [<options>] [<name>]\n\n" +
-				"    -a, --all   show all\n\n"},
+				"    -a, --all[=true|false]   show all\n\n"},
 		{"leaf without options", plain,
 			"usage: git hop plain\n\n"},
 		{"group lists its visible commands", grp,
