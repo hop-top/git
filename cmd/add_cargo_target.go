@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -49,17 +50,50 @@ func cloneCargoTarget(g git.GitInterface, hub *hop.Hub, worktreePath, base, defa
 		}
 		os.Exit(1)
 	}
-	switch {
-	case err != nil:
+	if err != nil {
 		output.Warn("could not clone target/: %v", err)
-	case res.Source != "":
-		output.Info("Cloned target/ from %s (copy-on-write)", res.Source)
-		if len(res.Rebuild) > 0 {
-			output.Info("Left out of it, to build again here, what recorded paths of that worktree: %s", strings.Join(res.Rebuild, ", "))
-		}
-	case res.Skipped != "":
-		output.Info("Did not clone target/: %s", res.Skipped)
+		return
 	}
+	for _, line := range cargoTargetLines(res) {
+		output.Info("%s", line)
+	}
+}
+
+// cargoTargetLines is what add says about res.
+func cargoTargetLines(res services.CargoTargetResult) []string {
+	switch {
+	case res.Source != "":
+		lines := []string{fmt.Sprintf("Cloned target/ from %s (copy-on-write)", res.Source)}
+		if len(res.Rebuild) > 0 {
+			lines = append(lines, "Left out of it, to build again here, what recorded paths of that worktree: "+
+				unitPackages(res.Rebuild))
+		}
+		return lines
+	case res.Skipped != "":
+		return []string{"Did not clone target/: " + res.Skipped}
+	}
+	return nil
+}
+
+// namedPackages is how many packages the left-out line names.
+const namedPackages = 5
+
+// unitPackages names the packages of units (<package>-<hash>), each once,
+// the first few by name and the rest by their number.
+func unitPackages(units []string) string {
+	var names []string
+	for _, unit := range units {
+		if i := strings.LastIndexByte(unit, '-'); i > 0 {
+			unit = unit[:i]
+		}
+		names = append(names, unit)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if more := len(names) - namedPackages; more > 0 {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:namedPackages], ", "), more)
+	}
+	return strings.Join(names, ", ")
 }
 
 // forkWorktrees are the hub's worktrees holding a fork's branch.

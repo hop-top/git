@@ -283,7 +283,7 @@ func cargoProfileDirs(target string) []string {
 			}
 			for _, e := range entries {
 				// A linked folder is either one walked here already, or leads
-				// out of target, which refuses the source (errLinkLeaves).
+				// out of target, which refuses the source (linkLeavesError).
 				if e.IsDir() {
 					next = append(next, filepath.Join(dir, e.Name()))
 				}
@@ -385,6 +385,13 @@ func cloneFromSource(ctx context.Context, req CargoTargetRequest, src cargoSourc
 		return nil, "built after this worktree was checked out, so Cargo would keep its output for this worktree's sources", nil
 	}
 
+	var leaves *linkLeavesError
+	if err := outwardLink(target); errors.As(err, &leaves) {
+		return nil, leaves.Error(), nil
+	} else if err != nil {
+		return nil, "", err
+	}
+
 	tmp, done, err := newCargoTmp(tmpRoot)
 	if err != nil {
 		return nil, "", err
@@ -392,8 +399,9 @@ func cloneFromSource(ctx context.Context, req CargoTargetRequest, src cargoSourc
 	// After the rename below there is nothing left at tmp to remove.
 	defer done()
 	err = cloneTree(ctx, req.Clone, target, tmp, dest)
-	if errors.Is(err, errLinkLeaves) {
-		return nil, "its target/ has a link that leads out of it", nil
+	// A build can have made a link since the look above.
+	if errors.As(err, &leaves) {
+		return nil, leaves.Error(), nil
 	}
 	if err != nil {
 		return nil, "", err
@@ -407,6 +415,15 @@ func cloneFromSource(ctx context.Context, req CargoTargetRequest, src cargoSourc
 	if err != nil {
 		return nil, "", err
 	}
+	if len(rebuild) > 0 {
+		kept, err := hasUnits(tmp)
+		if err != nil {
+			return nil, "", err
+		}
+		if !kept {
+			return nil, noneReused(src.path, req.Getenv), nil
+		}
+	}
 	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
 		return nil, "target/ already exists", nil
 	}
@@ -416,11 +433,6 @@ func cloneFromSource(ctx context.Context, req CargoTargetRequest, src cargoSourc
 	}
 	return rebuild, "", err
 }
-
-// errLinkLeaves is cloneTree's error for a link in src that does not lead
-// to a place in src: in the clone it would still lead there, and a build
-// would write through it.
-var errLinkLeaves = errors.New("a link leads out of target")
 
 // resolveExisting is path with every link resolved as far as it exists.
 // path is not cleaned first: ".." applies to what a link leads to.
@@ -452,13 +464,16 @@ func clonedLink(src, resolvedSrc, rel, final string) (string, error) {
 	if !filepath.IsAbs(link) {
 		to = filepath.Dir(path) + string(filepath.Separator) + link
 	}
+	leaves := func(to string) error {
+		return &linkLeavesError{link: filepath.Join(filepath.Base(src), rel), to: to}
+	}
 	resolved, err := resolveExisting(to)
 	if err != nil {
-		return "", errLinkLeaves
+		return "", leaves(link)
 	}
 	within, err := filepath.Rel(resolvedSrc, resolved)
 	if err != nil || !filepath.IsLocal(within) {
-		return "", errLinkLeaves
+		return "", leaves(resolved)
 	}
 	if filepath.IsAbs(link) {
 		return filepath.Join(final, within), nil
