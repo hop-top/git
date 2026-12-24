@@ -159,7 +159,11 @@ func pruneMissingHubRows(fs afero.Fs, g git.GitInterface, hubPath string, kept k
 	}
 	dryRun := !opts.mutating()
 	var rows []pruneRecord
-	for _, rec := range pruneHubBranchesKeeping(fs, g, scoped, dryRun, kept.has) {
+	all, drops := pruneHubBranchesKeeping(fs, g, scoped, dryRun, kept.has)
+	for _, d := range drops {
+		recordGoneHubDrop(r, opts, d)
+	}
+	for _, rec := range all {
 		if rec.Action != pruneActionSkipped {
 			rows = append(rows, rec)
 		}

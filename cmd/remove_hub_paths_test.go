@@ -12,7 +12,6 @@ import (
 
 	"hop.top/git/internal/config"
 	"hop.top/git/internal/hop"
-	"hop.top/git/internal/services"
 	"hop.top/git/internal/state"
 )
 
@@ -145,10 +144,9 @@ func (w *diskWorld) removeAsPreviewed(name string) (removeRecord, string) {
 // the removal does.
 func TestRemoveHub_DryRunAgreesWithRemoval(t *testing.T) {
 	cases := []struct {
-		name   string
-		setup  func(w *diskWorld)
-		remove string // default g1
-		kept   string // part of the reason; "" means removed
+		name  string
+		setup func(w *diskWorld)
+		kept  string // part of the reason; "" means removed
 	}{
 		{name: "no other hub", setup: func(w *diskWorld) { w.hubs("g1"); w.inState("g1"); w.records("g1") }},
 		{name: "another hub uses it", kept: "still used by", setup: func(w *diskWorld) {
@@ -234,37 +232,12 @@ func TestRemoveHub_DryRunAgreesWithRemoval(t *testing.T) {
 			w.link("g2", "l")
 			w.add("l", "feat")
 		}},
-		{name: "removed through a symlink", remove: "l", kept: "still used by", setup: func(w *diskWorld) {
-			w.hubs("g1")
-			w.inState("g1")
-			w.records("g1")
-			w.link("g1", "l")
-		}},
-		{name: "removed through a symlink, the target has volumes", remove: "l", kept: "still used by", setup: func(w *diskWorld) {
-			w.hubs("g1")
-			w.inState("g1")
-			w.records("g1")
-			w.link("g1", "l")
-			dir := filepath.Join(w.hopspace, "volumes", services.HubKey(w.path("g1")), "db")
-			require.NoError(w.t, os.MkdirAll(dir, 0o755))
-			w.write(filepath.Join(dir, "data"), "v")
-		}},
-		{name: "removed through a symlink, target only recorded", remove: "l", kept: "still used by", setup: func(w *diskWorld) {
-			w.hubs("g1")
-			w.records("g1")
-			w.link("g1", "l")
-			w.inState("l")
-		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			w := newDiskWorld(t)
 			c.setup(w)
-			name := c.remove
-			if name == "" {
-				name = "g1"
-			}
-			rec, out := w.removeAsPreviewed(name)
+			rec, out := w.removeAsPreviewed("g1")
 			if c.kept == "" {
 				assert.True(t, rec.Removed, out)
 				return

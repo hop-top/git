@@ -1,0 +1,43 @@
+# A path to a hub that is itself a symlink is refused, dry run too: nothing
+# is deleted. So is a path whose ".." names another hub read as text than it
+# leads to.
+
+[!unix] skip
+
+exec git init -b main src
+cd src
+exec git commit --allow-empty -m init
+cd ..
+exec git clone --bare src origin.git
+exec git-hop --global file://$WORK/origin.git hub
+mkdir hub/volumes/x
+cp src/.git/HEAD hub/volumes/x/data
+
+symlink link -> hub
+! exec git-hop remove --no-prompt --delete-volumes $WORK/link
+stderr 'link is a symlink to the hub .*/hub; pass that path to remove the hub, or delete the link itself'
+! exec git-hop remove --dry-run $WORK/link
+stderr 'link is a symlink to the hub '
+! exec git-hop remove --no-prompt $WORK/link/
+stderr 'is a symlink to the hub '
+! exec git-hop remove --no-prompt $WORK/link/./
+stderr 'is a symlink to the hub '
+! exec git-hop remove --no-prompt ./link/
+stderr 'is a symlink to the hub '
+exists link hub/hop.json hub/hops/main hub/volumes/x/data
+
+# l/../app: by text "$WORK/app", by the filesystem "$WORK/far/app"
+exec git-hop --global file://$WORK/origin.git app
+mkdir far/sub
+exec git-hop --global file://$WORK/origin.git far/app
+symlink l -> far/sub
+! exec git-hop remove --no-prompt $WORK/l/../app
+stderr 'l/\.\./app and .*/app are not the same directory'
+! exec git-hop remove --dry-run l/../app
+stderr 'are not the same directory'
+exists app/hop.json far/app/hop.json
+
+# a ".." that leads where it reads is fine
+exec git-hop remove --no-prompt $WORK/far/sub/../app
+! exists far/app
+exists app/hop.json

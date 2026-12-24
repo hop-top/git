@@ -1,0 +1,62 @@
+# The only hub, reached through a link to its parent (a linked home), with a
+# worktree that was removed with plain git: its hopspace goes with it, with
+# and without a prune in between, the worktree inside or outside the hub.
+
+[!unix] skip
+
+exec git init -b main src
+cd src
+exec git commit --allow-empty -m init
+cd ..
+exec git clone --bare src origin.git
+mkdir real
+symlink lk -> real
+
+# inside, pruned
+exec git-hop --global file://$WORK/origin.git lk/app
+cd lk/app/hops/main
+exec git-hop add f1
+exec git worktree remove --force $WORK/lk/app/hops/f1
+exec git-hop prune --dry-run
+stdout 'Would prune hopspace record: .*f1'
+exec git-hop prune
+stdout 'Pruning hopspace record: .*f1'
+cd $WORK
+exec git-hop remove --dry-run $WORK/lk/app
+stdout 'Would remove hopspace data'
+exec git-hop remove --no-prompt $WORK/lk/app
+stdout 'Cleaning up hopspace data'
+
+# inside, not pruned
+exec git-hop --global file://$WORK/origin.git lk/app
+cd lk/app/hops/main
+exec git-hop add f2
+exec git worktree remove --force $WORK/lk/app/hops/f2
+cd $WORK
+exec git-hop remove --dry-run $WORK/lk/app
+stdout 'Would remove hopspace data'
+exec git-hop remove --no-prompt $WORK/lk/app
+stdout 'Cleaning up hopspace data'
+
+# outside, pruned
+exec git config --global hop.worktreeLocation $WORK/outside/{branch}
+exec git-hop --global file://$WORK/origin.git lk/app
+cd lk/app
+exec git-hop add f3
+exec git worktree remove --force $WORK/outside/f3
+exec git-hop prune
+stdout 'Pruning hopspace record: .*f3'
+cd $WORK
+exec git-hop remove --no-prompt $WORK/lk/app
+stdout 'Cleaning up hopspace data'
+
+# outside, not pruned
+exec git-hop --global file://$WORK/origin.git lk/app
+cd lk/app
+exec git-hop add f4
+exec git worktree remove --force $WORK/outside/f4
+cd $WORK
+exec git-hop remove --dry-run $WORK/lk/app
+stdout 'Would remove hopspace data'
+exec git-hop remove --no-prompt $WORK/lk/app
+stdout 'Cleaning up hopspace data'

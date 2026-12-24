@@ -234,15 +234,13 @@ $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/, and a hint says where.
 		}
 
 		// Check if target is a path to a hub directory
-		// Cleaned here, once: "link/" and "link/." would have later steps
-		// act on what the link leads to.
-		targetPath := filepath.Clean(target)
-		if !filepath.IsAbs(target) {
-			targetPath = filepath.Join(cwd, target)
+		targetPath, err := hubTarget(fs, cwd, target)
+		if err != nil {
+			output.Fatal("Cannot remove %s: %v", target, err)
 		}
 
 		// Check if target is a hub
-		if hop.IsHub(fs, targetPath) {
+		if targetPath != "" {
 			if baseOverride(cmd) != "" {
 				output.FatalCode(exitUsage, "--base applies only to removing a branch worktree")
 			}

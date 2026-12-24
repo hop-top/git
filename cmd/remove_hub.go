@@ -43,9 +43,11 @@ func removeHub(fs afero.Fs, hubPath string, deleteVolumes bool) []removeRecord {
 	repoID := repoid.For(hubPath, hub.Config.Repo)
 	ref := hop.RepoRefFor(hubPath, hub.Config.Repo)
 
-	// Which recorded paths are this hub is settled while it is there.
-	before, _ := state.LoadState(fs)
+	// Which recorded paths are this hub, and what becomes of the
+	// hopspace, is settled while the hub is there.
+	before, beforeErr := state.LoadState(fs)
 	gone := removedHubAt(fs, before, hub, hubPath)
+	settled := dataHomeHopspaceFor(fs, before, beforeErr, hub, gone)
 
 	// The volume data goes aside before anything is deleted.
 	hubVols := newVolumeMove(fs, hubPath, hubPath, ref, services.HubKey(hubPath), deleteVolumes)
@@ -98,7 +100,12 @@ func removeHub(fs afero.Fs, hubPath string, deleteVolumes bool) []removeRecord {
 	// A default hub's hopspace is the hub directory removed above; a
 	// --global hub's is the repository's data-home hopspace, which other
 	// hubs of the repository may share.
+	// Looked at again in case a hub took up the hopspace meanwhile: only
+	// that changes what was settled.
 	d := dataHomeHopspaceFor(fs, st, stErr, hub, gone)
+	if !settled.remove() || d.remove() {
+		d = settled
+	}
 	kept := hubKept
 	switch {
 	case !d.exists:
@@ -118,7 +125,7 @@ func removeHub(fs afero.Fs, hubPath string, deleteVolumes bool) []removeRecord {
 		output.Info("Keeping hopspace data at %s: %s", d.path, d.reason())
 		rec := d.record(false)
 		if d.ofHub {
-			rec, kept = keepOrDeleteHubVolumes(fs, rec, gone.hubVolumes(fs, d.path), deleteVolumes, kept)
+			rec, kept = keepOrDeleteHubVolumes(fs, rec, hubVolumesIn(fs, d.path, hubPath), deleteVolumes, kept)
 		}
 		dropHubHopspaceRecords(fs, d, gone)
 		if _, err := services.DropEnvEntriesWhere(fs, d.path, gone.owns); err != nil {
@@ -205,8 +212,7 @@ func previewHubHopspaceRecords(fs afero.Fs, d dataHomeHopspace, gone removedHub)
 	keys := map[string]bool{}
 	for _, path := range gone.paths {
 		for _, k := range hs.HubRecords(path) {
-			// Not those of the directory a link that goes alone leads
-			// to, nor of worktrees that are not this hub's.
+			// Not those of worktrees that may not be this hub's.
 			if e, ok := hs.Config.Branches[k]; !ok || e.Hub == "" || gone.owns(e.Hub, e.Path) {
 				keys[k] = true
 			}
@@ -352,13 +358,6 @@ func dataHomeHopspaceFor(fs afero.Fs, st *state.State, stErr error, hub *hop.Hub
 		d.mayBeUsed("cannot tell whether another hub uses it (%s is missing)", hopspaceRecordsPath(path))
 	}
 	hubs = slices.DeleteFunc(hubs, func(h hopspaceHub) bool { return gone.is(h.path) })
-	// hopspaceHubs leaves out what resolves to hubPath, which for a
-	// symlink still there includes the directory it leads to.
-	for _, p := range gone.stays {
-		if !slices.ContainsFunc(hubs, func(h hopspaceHub) bool { return state.SamePath(h.path, p) }) {
-			hubs = append(hubs, hopspaceHub{path: p, recorded: hubEntriesAt(st, p)})
-		}
-	}
 	if len(gone.mixed) > 0 {
 		d.mayBeUsed("worktrees that are not this hub's are recorded under %s, so a hub that cannot be placed may use it", gone.mixed[0])
 	}

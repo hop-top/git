@@ -190,7 +190,7 @@ func previewRemoveHub(fs afero.Fs, hubPath string, noPrompt, deleteVolumes bool)
 	default:
 		output.Info("[dry-run] Would keep hopspace data at %s: %s", d.path, d.reason())
 		rec := d.record(false)
-		if dir := gone.hubVolumes(fs, d.path); d.ofHub && dir != "" {
+		if dir := hubVolumesIn(fs, d.path, hubPath); d.ofHub && dir != "" {
 			rec.VolumePaths = []string{dir}
 			rec.Volumes = volumesKept
 			if deleteVolumes {

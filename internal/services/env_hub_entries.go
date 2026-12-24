@@ -33,6 +33,35 @@ func HubEnvEntries(fs afero.Fs, hopspacePath, hubPath string) []EnvEntry {
 	return envEntries(ports, vols, ofHub(hubPath))
 }
 
+// WorktreeEnvEntry returns the entry DropEnvEntry would remove for the
+// worktree at worktreePath on branch, in the hub at hubPath, with the hub
+// it names ("" when none) and the volume directories it records. Nothing is
+// written.
+func WorktreeEnvEntry(fs afero.Fs, hopspacePath, hubPath, worktreePath, branch string) (entry EnvEntry, hub string, volumes map[string]string, found bool) {
+	if !hasPortsFile(fs, hopspacePath) {
+		return EnvEntry{}, "", nil, false
+	}
+	recs, _ := LoadEnvRecords(fs, hubPath)
+	self, found := recs.Self(hopspacePath, hubPath, worktreePath, branch)
+	loader := config.NewLoader(fs)
+	ports, err := loader.LoadPortsConfig(hopspacePath)
+	if !found || err != nil {
+		return EnvEntry{}, "", nil, false
+	}
+	vols, verr := loader.LoadVolumesConfig(hopspacePath)
+	if verr != nil {
+		vols = nil
+	}
+	entries := envEntries(ports, vols, func(key string, _ config.BranchPorts) bool { return key == self.Key })
+	if len(entries) == 0 {
+		return EnvEntry{}, "", nil, false
+	}
+	if vols != nil {
+		volumes = vols.Branches[self.Key].Volumes
+	}
+	return entries[0], ports.Branches[self.Key].Hub, volumes, true
+}
+
 // DropHubEnvEntries removes from hopspacePath the entries recorded for
 // the hub at hubPath, for a hub gone from a hopspace other hubs keep, and
 // returns them. Only the records go: the volume directories they name,

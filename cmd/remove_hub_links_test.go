@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -108,46 +107,102 @@ func TestRemoveHub_RepointedLink(t *testing.T) {
 	}
 }
 
-// Removing through a repointed link takes what it records of the hub it
-// leads to, which stays, and leaves the rest.
-func TestRemoveHub_ThroughARepointedLink(t *testing.T) {
+// Two links that now lead to the removed hub both record its worktree's
+// directory: one of them may have led to the other hub then.
+func TestRemoveHub_TwoLinksToOneDirectory(t *testing.T) {
 	w := newDiskWorld(t)
-	w.hubs("g1", "g2")
-	w.inState("g1", "l")
-	w.records("g1")
-	w.link("g2", "l")
-	w.add("l", "two")
-	w.relink("g1", "l")
+	require.NoError(t, os.MkdirAll(w.path("dirA"), 0o755))
+	require.NoError(t, os.MkdirAll(w.path("dirB"), 0o755))
+	w.link("dirA", "la")
+	w.link("dirB", "cur")
+	w.hubs("dirA/app", "dirB/app")
+	w.inState("la/app", "cur/app")
+	w.records("la/app", "cur/app")
+	w.relink("dirA", "cur")
 
-	rec, out := w.removeAsPreviewed("l")
+	rec, out := w.removeAsPreviewed("dirA/app")
 
 	assert.False(t, rec.Removed, out)
-	assert.Contains(t, out, "the worktrees of hub "+w.path("l")+" from state")
-	assert.Equal(t, []string{w.path("g1"), w.path("l")}, sorted(w.recordHubs()), out)
-	st, err := state.LoadState(w.fs)
-	require.NoError(t, err)
-	repo := st.Repositories["github.com/test/repo"]
-	require.NotNil(t, repo)
-	assert.Len(t, repo.Worktrees, 1)
-	assert.Len(t, repo.Hubs, 2)
+	assert.ElementsMatch(t, []string{w.path("la/app"), w.path("cur/app")}, w.recordHubs(), out)
 }
 
-// The target of remove is a link to a hub that was moved there: nothing
-// records where it is now, and it stays.
-func TestRemoveHub_MovedBehindALink(t *testing.T) {
+// A hub nested in the removed one goes with it: the run and the preview
+// give what was settled while it was there.
+func TestRemoveHub_NestedHub(t *testing.T) {
 	w := newDiskWorld(t)
-	w.hubs("old")
-	w.inState("old")
-	w.records("old")
-	require.NoError(t, os.Rename(w.path("old"), w.path("new")))
-	w.link("new", "old")
+	w.hubs("a", "a/nested")
+	w.inState("a", "a/nested")
+	w.records("a", "a/nested")
 
-	rec, out := w.removeAsPreviewed("old")
+	rec, out := w.removeAsPreviewed("a")
 
 	assert.False(t, rec.Removed, out)
-	assert.Equal(t, "still used by "+w.path("new"), rec.Reason)
-	exists, _ := afero.Exists(w.fs, w.path("new/hop.json"))
-	assert.True(t, exists)
+	assert.Equal(t, "still used by "+w.path("a/nested"), rec.Reason)
+}
+
+// A ports.json entry naming the hub and no worktree is the hub's own.
+func TestRemoveHub_EntryNamingNoWorktree(t *testing.T) {
+	w := newDiskWorld(t)
+	w.hubs("real/g1", "g2")
+	w.link("real", "lk")
+	w.inState("lk/g1", "g2")
+	w.records("lk/g1", "g2")
+	require.NoError(t, config.NewWriter(w.fs).WritePortsConfig(w.hopspace, &config.PortsConfig{
+		Branches: map[string]config.BranchPorts{"old": {Hub: w.path("lk/g1"), Branch: "old"}},
+	}))
+
+	rec, out := w.removeAsPreviewed("lk/g1")
+
+	assert.Equal(t, "still used by "+w.path("g2"), rec.Reason, out)
+	ports, err := config.NewLoader(w.fs).LoadPortsConfig(w.hopspace)
+	require.NoError(t, err)
+	assert.Empty(t, ports.Branches)
+}
+
+// Only a path that does not go through a link says a missing worktree is
+// nobody else's.
+func TestRemoveHub_MissingWorktreeUnderALinkedParent(t *testing.T) {
+	w := newDiskWorld(t)
+	w.hubs("real/g1")
+	w.link("real", "lk")
+	w.inState("lk/g1")
+	w.records("lk/g1")
+	hs, err := hop.LoadHopspace(w.fs, w.hopspace)
+	require.NoError(t, err)
+	require.NoError(t, hs.RegisterBranch(w.path("lk/g1"), "out", w.path("outside/out")))
+
+	rec, out := w.removeAsPreviewed("lk/g1")
+
+	assert.True(t, rec.Removed, out)
+}
+
+// What the command removes for a target: never a symlink, never a
+// directory other than the one the path leads to.
+func TestHubTarget(t *testing.T) {
+	w := newDiskWorld(t)
+	w.hubs("app", "far/app")
+	require.NoError(t, os.MkdirAll(w.path("far/sub"), 0o755))
+	w.link("far/sub", "l")
+	w.link("app", "link")
+
+	for _, target := range []string{"app", "./app/", w.path("app") + "/.", w.path("far/sub") + "/../app"} {
+		got, err := hubTarget(w.fs, w.root, target)
+		require.NoError(t, err, target)
+		assert.True(t, got == w.path("app") || got == w.path("far/app"), "%s: %s", target, got)
+	}
+	for _, target := range []string{"link", "link/", "./link/.", w.path("link") + "/./"} {
+		_, err := hubTarget(w.fs, w.root, target)
+		require.Error(t, err, target)
+		assert.Contains(t, err.Error(), "is a symlink to the hub "+w.path("app"), target)
+	}
+	for _, target := range []string{"l/../app", w.path("l") + "/../app"} {
+		_, err := hubTarget(w.fs, w.root, target)
+		require.Error(t, err, target)
+		assert.Contains(t, err.Error(), "are not the same directory", target)
+	}
+	got, err := hubTarget(w.fs, w.root, "nothing")
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }
 
 // A worktree the hub lists is its own wherever it is: recorded under a link

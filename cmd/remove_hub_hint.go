@@ -39,6 +39,11 @@ func joinHint(parts ...string) string {
 // hopspace and the one removed. Only what can be run is named.
 func goneHubHint(fs afero.Fs, h hopspaceHub, usedBy []string, gone removedHub) string {
 	const deleted = "if that hub was deleted, "
+	// A hub inside the removed one goes with it.
+	stays := func(path string) bool {
+		return !gone.is(path) && !isWithinPath(state.ResolvePath(path), state.ResolvePath(gone.paths[0]))
+	}
+	usedBy = slices.DeleteFunc(slices.Clone(usedBy), func(path string) bool { return !stays(path) })
 	if len(h.recorded) == 0 {
 		// doctor finds it from a hub that uses the hopspace.
 		for _, path := range usedBy {
@@ -51,7 +56,7 @@ func goneHubHint(fs afero.Fs, h hopspaceHub, usedBy []string, gone removedHub) s
 	// prune without --all runs in a hub of the repository.
 	left := len(usedBy) > 0 || slices.ContainsFunc(h.recorded, func(e hubEntry) bool {
 		return slices.ContainsFunc(e.repo.Hubs, func(o *state.HubState) bool {
-			return o != nil && !gone.is(o.Path) && hop.IsHub(fs, o.Path)
+			return o != nil && stays(o.Path) && hop.IsHub(fs, o.Path)
 		})
 	})
 	if !left {
