@@ -355,10 +355,14 @@ dependencies to it and goes on.
 
 One run makes a shared install. Other worktrees that need it while it is
 being made print that they are waiting, then link the result without
-installing. This wait lasts as long as the install, up to 10 minutes;
-Ctrl-C ends it. A run that gives up does not install, leaves the worktree's
-dependency directory as it was and says so: once the other run has finished,
-`git hop doctor --fix` sets it up.
+installing. That line goes to stderr in every output mode, `-q` and `--json`
+included. The wait lasts as long as the install, up to 10 minutes
+([`hop.deps.waitTimeout`](configuration.md#hopdepswaittimeout)); Ctrl-C ends
+it, and leaves the worktree unfinished. A run that gives up does not install,
+leaves the worktree's dependency directory as it was and says so: once the
+other run has finished, `git hop doctor --fix` sets it up. It does not wait
+for that install a second time: a later step of the same command, such as the
+new worktree's environment start, gives up at once.
 
 If the install fails or its run is killed, a waiting run makes it instead.
 Waiting runs take that over one at a time, so an install that always fails
@@ -371,14 +375,17 @@ known to once a first install has finished: runs waiting for it then install
 together, and later ones do not wait.
 
 An install appears in the store only once complete: it is moved in beside
-its place and renamed. A failed install writes nothing to the store, and a
-present, complete install is never replaced or removed by another.
+its place (`node_modules.new-<number>`) and renamed, after the record of its
+entries. A failed install writes nothing to the store, and a present,
+complete install is never replaced or removed by another. A damaged one being
+replaced is first set aside (`node_modules.old-<number>`). An install that
+cannot be moved into the store stays in its worktree, with a warning.
 
 | Command | While another run installs |
 |---------|----------------------------|
-| `git hop add` | Waits (same lockfile: up to 10 minutes; same directory: 10 seconds), then links. If it gives up, warns which managers it left and finishes the add, without reporting the dependencies installed or publishing `deps.installed` |
+| `git hop add` | Waits (same lockfile: up to 10 minutes by default; same directory: 10 seconds), then links. If it gives up, warns which managers it left and finishes the add, without reporting the dependencies installed or publishing `deps.installed` |
 | `git hop env start` | Waits the same way. If it gives up, warns and starts the environment without reporting the dependencies ready |
-| `git hop doctor` | Does not wait. Warns that an install is running in a locked directory; exit status 0 |
+| `git hop doctor` | Does not wait. Warns that an install is running in a locked directory, or that a damaged shared install is being repaired; exit status 0 |
 | `git hop doctor --fix` | Waits the same way before repairing. If it gives up, leaves it. A broken one left this way is not fixed (exit status 1); a warning stays a warning |
 | `git hop env gc` | Does not wait for installs. Keeps the shared installs they are making, waiting for or linking and lists them as `kept` |
 

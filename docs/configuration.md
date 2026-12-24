@@ -283,6 +283,7 @@ after `hop`, is [ignored with a warning](#configjson-is-not-read).
 | `hop.add.cloneCargoTargetSiblings` | boolean | `false` | Let that clone come from any sibling worktree, not only the one the new one was created from and the default branch's. See [What a source is trusted with](#what-a-source-is-trusted-with). |
 | `hop.add.fetch` | boolean | unset (auto) | Make `git hop add` run `git fetch origin` before resolving the start-point (`true`) or never (`false`). Unset, add fetches only when the start-point is an origin ref: `origin-default`, an explicit `origin/<branch>`, or `default-branch` when there is no local default branch. `--fetch` / `--no-fetch` on the command line override this. A failed fetch is fatal when requested (`true` or `--fetch`) and only a warning under the automatic default. In a hub with no `origin` remote a requested fetch is skipped with a hint. |
 | `hop.add.miseTrust` | string | `auto` | Optional; only applies when mise is on `PATH` and the new worktree has mise config. Trust that config after `git hop add`: `auto` (when the source worktree's is trusted and the config files match byte for byte), `always` (whenever it has mise config), `never`. `--mise-trust` / `--no-mise-trust` override it. See [`hop.add.miseTrust`](#hopaddmisetrust) |
+| `hop.deps.waitTimeout` | integer (seconds) | `600` | How long to wait for another run that is installing a shared dependency install. `0` waits without limit. See [`hop.deps.waitTimeout`](#hopdepswaittimeout). |
 | `hop.gitflow.enabled` | boolean | `false` | Let `git hop add` / `git hop remove` run `git flow <type> start` / `git flow <type> finish` for branches whose prefix matches a git-flow-next type. Off, git-hop only detects the branch type (for the `GIT_HOP_BRANCH_*` hook variables) and runs no git-flow command. See [`hop.gitflow.enabled`](#hopgitflowenabled). |
 | `hop.events.sink` | `jsonl` \| `none` | `none` | Append every lifecycle event (worktree created/removed/merged/moved/switched, env started/stopped, ...) to a JSONL file, so external tools can react without file hooks. See [`hop.events.sink`](#hopeventssink). |
 | `hop.events.path` | path | `$XDG_STATE_HOME/git-hop/events.jsonl` | File `hop.events.sink=jsonl` appends to. `~/` is expanded the way git expands path values. |
@@ -305,6 +306,22 @@ git config --global hop.remote.timeout 0
 Note that neither `git hop remove` nor `git hop merge` contacts the
 remote at all unless you ask for it with `--delete-remote` (or, for
 merge, `hop.merge.deleteRemote`); both are local operations by default.
+
+### `hop.deps.waitTimeout`
+
+Worktrees with the same lockfile share one install, and a run that needs one
+another run is making waits for it (see
+[Concurrent runs](dependency-sharing.md#concurrent-runs)). This is how long,
+in seconds; `0` removes the limit, and a value that is not a number counts as
+unset. It is read from the worktree being set up.
+
+```bash
+# A repository whose install takes long
+git config hop.deps.waitTimeout 1800
+
+# One command in CI
+git -c hop.deps.waitTimeout=60 hop add feature-x
+```
 
 ### `hop.add.defaultStartPoint`
 
