@@ -27,6 +27,7 @@ type StatusRunner interface {
 	RunInDir(dir string, cmd string, args ...string) (string, error)
 	CheckIgnore(dir string, paths []string) ([]git.IgnoreMatch, error)
 	IgnoreFiles(dir string) ([]string, error)
+	PrecomposesUnicode(dir string) (bool, error)
 }
 
 // DefaultIgnoredCopyMaxBytes is the per-entry size ceiling. Entries larger
@@ -274,7 +275,7 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 			res.Warnings = append(res.Warnings, p.warning)
 			continue
 		}
-		node, _, left := p.node.prune(verdicts)
+		node, left := p.node.prune(verdicts)
 		res.Skipped = append(res.Skipped, left...)
 		if node == nil {
 			continue
@@ -299,8 +300,8 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 		res.Copied = append(res.Copied, p.rel)
 	}
 
-	if verdictErr != nil {
-		res.Warnings = append(res.Warnings, unverifiedWarning(res.Skipped, verdictErr))
+	if warning := unverifiedWarning(res.Skipped, verdictErr, srcWorktree); warning != "" {
+		res.Warnings = append(res.Warnings, warning)
 	}
 	return res, nil
 }

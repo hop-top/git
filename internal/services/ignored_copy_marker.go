@@ -1,13 +1,16 @@
 package services
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/afero"
+	"golang.org/x/text/unicode/norm"
 )
 
 // IgnoredCopyMarker, placed on a comment line directly above a pattern in
@@ -61,6 +64,9 @@ func mayHoldMarker(fs afero.Fs, file string) bool {
 	return strings.Contains(string(data), IgnoredCopyMarker)
 }
 
+// utf8BOM is the byte order mark as UTF-8.
+var utf8BOM = []byte{0xef, 0xbb, 0xbf}
+
 // markVerdicts says which of paths are not to be copied: SkipMarked for
 // those whose deciding rule carries the marker, SkipUnverified for those git
 // or the ignore file could not answer for. The error is the first reason for
@@ -71,7 +77,8 @@ func mayHoldMarker(fs afero.Fs, file string) bool {
 // global excludes file are git's business and easy to get subtly wrong.
 func markVerdicts(fs afero.Fs, g StatusRunner, worktreePath string, paths []string) (map[string]SkipReason, error) {
 	verdicts := map[string]SkipReason{}
-	matches, err := g.CheckIgnore(worktreePath, paths)
+	asked, of := spellings(g, worktreePath, paths)
+	matches, err := g.CheckIgnore(worktreePath, asked)
 	if err != nil {
 		for _, p := range paths {
 			verdicts[p] = SkipUnverified
@@ -84,6 +91,7 @@ func markVerdicts(fs afero.Fs, g StatusRunner, worktreePath string, paths []stri
 	unreadable := map[string]bool{}
 	var firstErr error
 	for i, m := range matches {
+		p := paths[of[i]]
 		// A negation ignores nothing.
 		if m.Line == 0 || strings.HasPrefix(m.Pattern, "!") {
 			continue
@@ -101,17 +109,56 @@ func markVerdicts(fs afero.Fs, g StatusRunner, worktreePath string, paths []stri
 					firstErr = fmt.Errorf("could not read %s: %w", m.Source, err)
 				}
 			}
-			content = strings.Split(string(data), "\n")
+			// git skips a byte order mark, which would hide a marker on
+			// the first line.
+			content = strings.Split(string(bytes.TrimPrefix(data, utf8BOM)), "\n")
 			lines[src] = content
 		}
+		// A marked answer to any spelling of the path wins.
 		switch {
 		case unreadable[src]:
-			verdicts[paths[i]] = SkipUnverified
+			if verdicts[p] != SkipMarked {
+				verdicts[p] = SkipUnverified
+			}
 		case patternMarked(content, m.Line):
-			verdicts[paths[i]] = SkipMarked
+			verdicts[p] = SkipMarked
 		}
 	}
 	return verdicts, firstErr
+}
+
+// spellings returns the names to ask git about for paths, and for each the
+// index of the path it stands for. Where git composes the names it reads from
+// disk, a name that is not plain ASCII is asked about as it is on disk,
+// composed and decomposed: check-ignore takes what it is given, and a pattern
+// may be written either way. When in doubt whether git does, all are asked.
+func spellings(g StatusRunner, worktreePath string, paths []string) ([]string, []int) {
+	asked := make([]string, 0, len(paths))
+	of := make([]int, 0, len(paths))
+	composes, known := false, false
+	for i, p := range paths {
+		asked, of = append(asked, p), append(of, i)
+		if isASCII(p) {
+			continue
+		}
+		if !known {
+			on, err := g.PrecomposesUnicode(worktreePath)
+			composes, known = on || err != nil, true
+		}
+		if !composes {
+			continue
+		}
+		for _, form := range []norm.Form{norm.NFC, norm.NFD} {
+			if other := form.String(p); other != p {
+				asked, of = append(asked, other), append(of, i)
+			}
+		}
+	}
+	return asked, of
+}
+
+func isASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r >= utf8.RuneSelf })
 }
 
 // patternMarked reports whether the comment block directly above the
@@ -132,18 +179,21 @@ func patternMarked(lines []string, line int) bool {
 }
 
 // unverifiedWarning is the one warning for everything left behind because it
-// could not be checked.
-func unverifiedWarning(skipped []IgnoredSkip, cause error) string {
+// could not be checked, or "" when nothing was.
+func unverifiedWarning(skipped []IgnoredSkip, cause error, srcWorktree string) string {
 	var names []string
 	for _, s := range skipped {
 		if s.Reason == SkipUnverified {
 			names = append(names, s.Path)
 		}
 	}
+	if len(names) == 0 {
+		return ""
+	}
 	more := ""
 	if n := len(names) - markerWarningNames; n > 0 {
 		names, more = names[:markerWarningNames], fmt.Sprintf(" and %d more", n)
 	}
-	return fmt.Sprintf("could not check ignore rules for %s markers (%v); not copied: %s%s",
-		IgnoredCopyMarker, cause, strings.Join(names, ", "), more)
+	return fmt.Sprintf("could not check ignore rules for %s markers (%v); not copied: %s%s. Copy what you need from %s",
+		IgnoredCopyMarker, cause, strings.Join(names, ", "), more, srcWorktree)
 }

@@ -109,6 +109,19 @@ func (g *Git) IgnoreFiles(dir string) ([]string, error) {
 	return files, nil
 }
 
+// PrecomposesUnicode reports whether git in the worktree at dir composes the
+// names it reads from disk (core.precomposeunicode, set on macOS). It does
+// not do so for the paths check-ignore is given on stdin.
+func (g *Git) PrecomposesUnicode(dir string) (bool, error) {
+	out, err := runBounded(dir, "", "config", "--bool", "--get", "core.precomposeunicode")
+	if exitedWith(err, 1) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("git config: %w", err)
+	}
+	return strings.TrimSpace(out) == "true", nil
+}
+
 // runBounded runs git in dir under ignoreTimeout, feeding it stdin. The
 // error holds the exit status and what git said, not the command line.
 func runBounded(dir, stdin string, args ...string) (string, error) {

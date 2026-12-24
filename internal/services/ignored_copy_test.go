@@ -23,6 +23,7 @@ type fakeIgnoredGit struct {
 	ignoreFiles      []string
 	checkIgnoreErr   error
 	checkIgnoreCalls int
+	composes         bool // core.precomposeunicode
 }
 
 func (f *fakeIgnoredGit) RunInDir(dir string, cmd string, args ...string) (string, error) {
@@ -47,6 +48,8 @@ func (f *fakeIgnoredGit) CheckIgnore(_ string, paths []string) ([]git.IgnoreMatc
 	}
 	return matches, nil
 }
+
+func (f *fakeIgnoredGit) PrecomposesUnicode(string) (bool, error) { return f.composes, nil }
 
 func (f *fakeIgnoredGit) IgnoreFiles(string) ([]string, error) { return f.ignoreFiles, nil }
 

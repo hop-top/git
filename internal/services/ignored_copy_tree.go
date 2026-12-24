@@ -4,6 +4,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/afero"
 )
@@ -41,8 +42,9 @@ func (s *treeScan) read(rel string, info os.FileInfo) *copyNode {
 	for _, e := range entries {
 		child := path.Join(rel, e.Name())
 		full := filepath.Join(s.root, child)
-		// git reads it whether or not it is copied.
-		if e.Name() == ".gitignore" && mayHoldMarker(s.fs, full) {
+		// git reads it whether or not it is copied, and on a disk that
+		// ignores case however it is spelled.
+		if strings.EqualFold(e.Name(), ".gitignore") && mayHoldMarker(s.fs, full) {
 			s.marker = true
 		}
 		if s.excluder.Excluded(child) {
@@ -71,27 +73,26 @@ func (n *copyNode) paths(to []string) []string {
 }
 
 // prune drops the nodes that have a verdict against them. It returns what is
-// left of n (nil: nothing), whether that holds any file, and what to report:
-// one line for each folder left out whole, and one for each folder with
-// files left out of it. A folder whose every file is left out is not created.
-func (n *copyNode) prune(verdicts map[string]SkipReason) (*copyNode, bool, []IgnoredSkip) {
+// left of n (nil: nothing) and what to report: one line for each folder left
+// out whole, and one for each folder with files left out of it. A folder left
+// with nothing to copy because of them is not created; an empty folder in it,
+// or one that could not be listed, is something to copy.
+func (n *copyNode) prune(verdicts map[string]SkipReason) (*copyNode, []IgnoredSkip) {
 	if reason := verdicts[n.rel]; reason != "" {
-		return nil, false, []IgnoredSkip{{Path: n.rel, Reason: reason}}
+		return nil, []IgnoredSkip{{Path: n.rel, Reason: reason}}
 	}
 	if !n.info.IsDir() {
-		return n, true, nil
+		return n, nil
 	}
 
 	kept := &copyNode{rel: n.rel, info: n.info, readErr: n.readErr}
-	hasFile := false
 	var folders []IgnoredSkip
 	files := map[SkipReason]int{}
 	for _, c := range n.children {
-		k, f, skips := c.prune(verdicts)
+		k, skips := c.prune(verdicts)
 		if k != nil {
 			kept.children = append(kept.children, k)
 		}
-		hasFile = hasFile || f
 		if k == nil && !c.info.IsDir() {
 			files[skips[0].Reason]++
 			continue
@@ -99,7 +100,7 @@ func (n *copyNode) prune(verdicts map[string]SkipReason) (*copyNode, bool, []Ign
 		folders = append(folders, skips...)
 	}
 
-	if !hasFile && len(folders)+len(files) > 0 {
+	if len(kept.children) == 0 && len(folders)+len(files) > 0 {
 		reason := SkipMarked
 		for _, s := range folders {
 			if s.Reason == SkipUnverified {
@@ -109,14 +110,14 @@ func (n *copyNode) prune(verdicts map[string]SkipReason) (*copyNode, bool, []Ign
 		if files[SkipUnverified] > 0 {
 			reason = SkipUnverified
 		}
-		return nil, false, []IgnoredSkip{{Path: n.rel, Reason: reason}}
+		return nil, []IgnoredSkip{{Path: n.rel, Reason: reason}}
 	}
 	for _, reason := range []SkipReason{SkipMarked, SkipUnverified} {
 		if files[reason] > 0 {
 			folders = append(folders, IgnoredSkip{Path: n.rel, Reason: reason, Files: files[reason]})
 		}
 	}
-	return kept, hasFile, folders
+	return kept, folders
 }
 
 // copy writes n from the worktree at src to the one at dst, preserving
