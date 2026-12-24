@@ -175,10 +175,11 @@ func previewRemoveHub(fs afero.Fs, hubPath string, noPrompt, deleteVolumes bool)
 	recs = append(recs, volumesRecord(removeRecord{Kind: removeKindHub, Path: hubPath, Removed: true}, hubVols, hubVols.paths))
 	repoID := repoid.For(hubPath, hub.Config.Repo)
 	st, stErr := state.LoadState(fs)
+	gone := removedHubAt(fs, st, hub, hubPath)
 	if stErr == nil && st.Repositories[repoID] != nil {
-		output.Info("[dry-run] Would remove %s", stateRemoval(repoID, hubPath, otherHubsInState(st, repoID, hubPath)))
+		output.Info("[dry-run] Would remove %s", stateRemoval(repoID, hubPath, otherHubsInState(st, repoID, gone)))
 	}
-	d := dataHomeHopspaceFor(fs, st, stErr, hub, hubPath)
+	d := dataHomeHopspaceFor(fs, st, stErr, hub, gone)
 	switch {
 	case !d.exists:
 	case d.remove():
@@ -189,7 +190,7 @@ func previewRemoveHub(fs afero.Fs, hubPath string, noPrompt, deleteVolumes bool)
 	default:
 		output.Info("[dry-run] Would keep hopspace data at %s: %s", d.path, d.reason())
 		rec := d.record(false)
-		if dir := hubVolumesIn(fs, d.path, hubPath); d.ofHub && dir != "" {
+		if dir := gone.hubVolumes(fs, d.path); d.ofHub && dir != "" {
 			rec.VolumePaths = []string{dir}
 			rec.Volumes = volumesKept
 			if deleteVolumes {
@@ -199,7 +200,7 @@ func previewRemoveHub(fs afero.Fs, hubPath string, noPrompt, deleteVolumes bool)
 				output.Info("[dry-run] Would keep volume data at %s", dir)
 			}
 		}
-		previewHubHopspaceRecords(fs, d, hubPath)
+		previewHubHopspaceRecords(fs, d, gone)
 		recs = append(recs, rec)
 	}
 	return recs
