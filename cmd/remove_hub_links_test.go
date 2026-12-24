@@ -149,3 +149,28 @@ func TestRemoveHub_MovedBehindALink(t *testing.T) {
 	exists, _ := afero.Exists(w.fs, w.path("new/hop.json"))
 	assert.True(t, exists)
 }
+
+// A worktree the hub lists is its own wherever it is: recorded under a link
+// to the hub, it goes with it.
+func TestRemoveHub_ListedWorktreeOutsideTheHub(t *testing.T) {
+	w := newDiskWorld(t)
+	w.hubs("g1")
+	w.inState("g1")
+	w.records("g1")
+	w.link("g1", "l")
+	wt := w.path("else")
+	require.NoError(t, os.MkdirAll(wt, 0o755))
+	hub, err := hop.LoadHub(w.fs, w.path("g1"))
+	require.NoError(t, err)
+	require.NoError(t, hub.Update(func(cfg *config.HubConfig) error {
+		cfg.Branches["out"] = config.HubBranch{Path: wt, HopspaceBranch: "out"}
+		return nil
+	}))
+	hs, err := hop.LoadHopspace(w.fs, w.hopspace)
+	require.NoError(t, err)
+	require.NoError(t, hs.RegisterBranch(w.path("l"), "out", wt))
+
+	rec, out := w.removeAsPreviewed("g1")
+
+	assert.True(t, rec.Removed, out)
+}
