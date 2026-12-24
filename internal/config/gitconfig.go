@@ -27,6 +27,7 @@ const (
 	KeyAddCopyIgnoredMaxSize  = "hop.add.copyIgnoredMaxSize"
 	KeyAddCopyIgnoredExclude  = "hop.add.copyIgnoredExclude"
 	KeyAddFetch               = "hop.add.fetch"
+	KeyAddCloneCargoTarget    = "hop.add.cloneCargoTarget"
 	KeyAddMiseTrust           = "hop.add.miseTrust"
 	KeyMergeDeleteRemote      = "hop.merge.deleteRemote"
 	KeyRemoveKeepBranch       = "hop.remove.keepBranch"
@@ -38,6 +39,10 @@ const (
 	KeyEventsSink             = "hop.events.sink"
 	KeyEventsPath             = "hop.events.path"
 	KeyGitflowEnabled         = "hop.gitflow.enabled"
+
+	// KeyAddCloneCargoTargetSiblings widens what KeyAddCloneCargoTarget
+	// clones from.
+	KeyAddCloneCargoTargetSiblings = "hop.add.cloneCargoTargetSiblings"
 )
 
 // defaults is the single source of compiled defaults for hop.* keys.
@@ -52,12 +57,15 @@ var defaults = map[string]string{
 	KeyAddCopyIgnored:         "true",
 	KeyAddCopyIgnoredMaxSize:  "10m",
 	KeyAddMiseTrust:           "auto",
+	KeyAddCloneCargoTarget:    "false",
 	KeyShellIntegrationStatus: "unknown",
 	KeyBackupKeepBackup:       "false",
 	KeyBackupMaxBackups:       "3",
 	KeyBackupCleanupAgeDays:   "30",
 	KeyHooksInstallMode:       "prompt",
 	KeyGitflowEnabled:         "false",
+
+	KeyAddCloneCargoTargetSiblings: "false",
 }
 
 // NewGitConfig returns a GitConfig that shells out to git.

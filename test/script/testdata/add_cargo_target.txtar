@@ -1,0 +1,88 @@
+# add clones a sibling's Cargo target/ only when hop.add.cloneCargoTarget
+# is set. Where the filesystem cannot clone, add says so and succeeds.
+#
+# A stub cargo on PATH stands in for `cargo fetch`.
+
+[windows] skip
+
+mkdir $WORK/bin
+cp $WORK/cargo-stub $WORK/bin/cargo
+chmod 755 $WORK/bin/cargo
+env PATH=$WORK/bin${:}$PATH
+
+exec git init --bare $WORK/org/repo.git
+exec git clone $WORK/org/repo.git $WORK/seed
+cd $WORK/seed
+cp $WORK/manifest Cargo.toml
+cp $WORK/manifest Cargo.lock
+cp $WORK/ignore .gitignore
+exec git add Cargo.toml Cargo.lock .gitignore
+exec git commit -m 'rust'
+exec git push origin main
+cd $WORK
+
+exec git-hop $WORK/org/repo.git hub
+cd $WORK/hub
+exists hops/main/Cargo.lock
+
+# a built target in main
+mkdir hops/main/target/debug/.fingerprint/dep-1
+cp $WORK/tag hops/main/target/CACHEDIR.TAG
+cp $WORK/manifest hops/main/target/debug/.fingerprint/dep-1/invoked.timestamp
+cp $WORK/manifest hops/main/target/debug/app
+
+# off by default: no target, not a word about it
+exec git-hop add feat/off
+! exists hops/feat/off/target
+! stdout '[Cc]lone[d]? target/'
+! stderr 'clone target/'
+! stderr 'Failed to ensure dependencies'
+exists hops/main/target/debug/app
+
+# env start and doctor leave a built target alone
+cd hops/main
+exec git-hop env start
+exists target/debug/app
+cd $WORK/hub
+exec git-hop doctor --fix
+exists hops/main/target/debug/app
+! stdout '(missing|local) target'
+! stderr '(missing|local) target'
+
+# on
+exec git config --global hop.add.cloneCargoTarget true
+exec git-hop add --dry-run feat/on
+stdout 'Would clone target/'
+! exists hops/feat/on
+exec git-hop add feat/on
+[darwin] stdout 'Cloned target/ from .*hops/main'
+[darwin] exists hops/feat/on/target/debug/app
+[!darwin] stdout 'Cloned target/ from|Did not clone target/: the filesystem cannot clone files|Did not clone target/: .*the filesystem cannot clone files'
+exists hops/main/target/debug/app
+
+# a project without Rust hears nothing, dry run included
+cd $WORK
+exec git init --bare $WORK/org/plain.git
+exec git clone $WORK/org/plain.git $WORK/plainseed
+cd $WORK/plainseed
+cp $WORK/ignore .gitignore
+exec git add .gitignore
+exec git commit -m 'plain'
+exec git push origin main
+cd $WORK
+exec git-hop $WORK/org/plain.git plainhub
+cd $WORK/plainhub
+exec git-hop add --dry-run feat/plain
+! stdout 'clone target'
+exec git-hop add feat/plain
+! stdout 'clone target|Cloned target'
+
+-- manifest --
+[workspace]
+-- ignore --
+target/
+-- tag --
+Signature: 8a477f597d28d172789f06886806bc55
+-- cargo-stub --
+#!/bin/sh
+exit 0
