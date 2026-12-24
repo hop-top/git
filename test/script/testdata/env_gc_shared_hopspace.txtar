@@ -28,12 +28,32 @@ exec git-hop env gc --no-prompt
 ! stdout 'Deleted'
 exists ../hub2/hops/feat/node_modules/left/index
 
+# a hub state.json does not record, the file being lost, still counts: the
+# shared hopspace records it
+mv $WORK/.local/state/git-hop/state.json ../state.json.saved
+exec git-hop env gc --no-prompt
+! stdout 'Deleted'
+exists ../hub2/hops/feat/node_modules/left/index
+mv ../hub2 ../moved
+exec git-hop env gc --no-prompt
+stdout 'Keeping .*/node_modules: the hub .*hub2, which may use it, is gone: run git hop doctor --fix'
+mv ../moved ../hub2
+
+# neither does an unreadable one, and the advice is not to remove it
+cp $WORK/broken $WORK/.local/state/git-hop/state.json
+exec git-hop env gc --no-prompt
+stdout 'Keeping .*/node_modules: the hubs sharing this store cannot be listed .*'
+stdout 'repair state.json in '
+! stdout 'move it away'
+cp ../state.json.saved $WORK/.local/state/git-hop/state.json
+
 # once nothing is seen to link it, it is unused, unless a hub is unreadable
 rm ../hub2/hops/feat
 cp ../hub2/hop.json ../hop.json.saved
 cp $WORK/broken ../hub2/hop.json
 exec git-hop env gc --no-prompt
 stdout 'Keeping .*/node_modules: the hub .*hub2, which may use it, cannot be read'
+! stdout 'delete the folder'
 ! stdout 'Deleted [1-9]'
 ! exec git-hop doctor
 stderr 'cannot be read'
