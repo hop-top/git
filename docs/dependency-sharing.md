@@ -25,7 +25,9 @@ clone keeps it in the data home, so that is `$GIT_HOP_DATA_HOME/<org>/<repo>/dep
 │   ├── abc123/node_modules.git-hop.json  # Entries the install was made with
 │   ├── def456/node_modules/    # Different lockfile version
 │   ├── 789ghi/vendor/          # Hash of composer.lock
-│   └── .registry.json          # Tracks which branches use which deps
+│   ├── .registry.json          # Tracks which branches use which deps
+│   ├── .installing/            # Records of unfinished installs
+│   └── .locks/                 # See Concurrent runs
 └── hop.json
 ```
 
@@ -308,6 +310,33 @@ When you create or switch to a branch, git-hop automatically:
    in the worktree (see [Installs that stay in the worktree](#installs-that-stay-in-the-worktree))
 
 No manual intervention required!
+
+### Concurrent runs
+
+One run at a time installs into a worktree's dependency directory. It holds
+a lock from before it reads the directory until the install is in the store
+and linked. Other worktrees, and other package managers in the same
+worktree, install in parallel.
+
+A second run that needs a locked directory prints what it is waiting for and
+waits up to 10 seconds. If the first run is still going, it leaves those
+dependencies to it and goes on:
+
+| Command | While another run installs |
+|---------|----------------------------|
+| `git hop add` | Waits, warns that it skipped those dependencies, finishes the add |
+| `git hop env start` | Waits, warns, starts the environment without reporting the dependencies ready. They may be incomplete until the other run ends |
+| `git hop doctor` | Does not wait. Warns that an install is running; not an error |
+| `git hop doctor --fix` | Waits before repairing. Still locked: warns and leaves it, not an error |
+| `git hop env gc` | Does not wait for installs. Keeps the shared installs they are making or linking, and says which |
+
+While `env gc` removes installs, a run setting up dependencies waits for it
+the same way.
+
+The locks are operating-system file locks in `<hopspace>/deps/.locks/`. A
+run that is killed holds nothing; its install stays recorded as unfinished.
+A package manager that outlives a killed git-hop is not covered: stop it
+before running git-hop again.
 
 ## Custom Package Managers
 

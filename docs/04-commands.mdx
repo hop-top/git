@@ -507,6 +507,8 @@ git hop env gc [flags]
 
 **What it does:**
 - Scans all worktrees to identify orphaned dependencies
+- Keeps an install another git-hop run is installing or linking (see
+  [Concurrent runs](dependency-sharing.md#concurrent-runs))
 - Shows dependency info including last used time and size
 - Also lists the cached compose overrides
   (`$XDG_CACHE_HOME/git-hop/<org>/<repo>/...`) that no worktree of any hub
