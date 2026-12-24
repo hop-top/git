@@ -358,7 +358,8 @@ being made print that they are waiting, then link the result without
 installing. That line goes to stderr in every output mode, `-q` and `--json`
 included. The wait lasts as long as the install, up to 10 minutes
 ([`hop.deps.waitTimeout`](configuration.md#hopdepswaittimeout)); Ctrl-C ends
-it, and leaves the worktree unfinished. A run that gives up does not install,
+it, and leaves the worktree unfinished: run the same `git hop add` again to
+[finish it](./error-recovery.md#interrupted-add). A run that gives up does not install,
 leaves the worktree's dependency directory as it was and says so: once the
 other run has finished, `git hop doctor --fix` sets it up. It does not wait
 for that install a second time: a later step of the same command, such as the
