@@ -19,6 +19,15 @@ import (
 )
 
 func TestInterruptible_CancelsAndReportsTheSignal(t *testing.T) {
+	// Interruptible leaves an ignored signal ignored, and a test run can
+	// inherit that (SIGHUP under nohup, SIGINT in a background job): handle
+	// them again for this test.
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGHUP} {
+		if signal.Ignored(sig) {
+			signal.Notify(make(chan os.Signal, 1), sig)
+			t.Cleanup(func() { signal.Ignore(sig) })
+		}
+	}
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
 		cancelled := false
 		got := services.Interruptible(func(ctx context.Context) {
