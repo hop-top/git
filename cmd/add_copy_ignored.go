@@ -164,8 +164,9 @@ func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath,
 			output.Debug("skipped %s (managed by the dependency layer)", s.Path)
 		case services.SkipExists:
 			output.Debug("skipped %s (already present in the new worktree)", s.Path)
-		case services.SkipMarked:
-			output.Debug("skipped %s (ignore rule marked %s)", s.Path, services.IgnoredCopyMarker)
+		case services.SkipMarked, services.SkipUnverified:
+			// Unverified paths are also named by one warning above.
+			output.Debug("skipped %s (%s)", s.Path, skipDescription(s))
 		case services.SkipVenv:
 			output.Debug("skipped %s (%s)", s.Path, skipDescription(s))
 		case services.SkipExcludedDefault, services.SkipExcludedConfig:
@@ -194,7 +195,9 @@ func skipDescription(s services.IgnoredSkip) string {
 	case services.SkipExists:
 		return "already present in the new worktree"
 	case services.SkipMarked:
-		return "ignore rule marked " + services.IgnoredCopyMarker
+		return leftInFolder(s) + "ignore rule marked " + services.IgnoredCopyMarker
+	case services.SkipUnverified:
+		return leftInFolder(s) + "ignore rule could not be checked for " + services.IgnoredCopyMarker
 	case services.SkipVenv:
 		return "virtual environment, which holds absolute paths"
 	case services.SkipExcludedDefault:
@@ -203,6 +206,18 @@ func skipDescription(s services.IgnoredSkip) string {
 		return config.KeyAddCopyIgnoredExclude
 	}
 	return string(s.Reason)
+}
+
+// leftInFolder prefixes the description of a skip that is some of a copied
+// folder's files rather than the whole path.
+func leftInFolder(s services.IgnoredSkip) string {
+	switch s.Files {
+	case 0:
+		return ""
+	case 1:
+		return "1 file in it: "
+	}
+	return fmt.Sprintf("%d files in it: ", s.Files)
 }
 
 // reportCopyIgnoredPreview prints the dry-run listing: the entries the real

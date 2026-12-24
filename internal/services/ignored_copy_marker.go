@@ -2,8 +2,9 @@ package services
 
 import (
 	"fmt"
+	"os"
+	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/afero"
@@ -11,8 +12,8 @@ import (
 
 // IgnoredCopyMarker, placed on a comment line directly above a pattern in
 // any ignore file (.gitignore at any depth, .git/info/exclude, the global
-// excludes file), excludes every entry that pattern ignores from the copy
-// `git hop add` performs. Example:
+// excludes file), keeps every file and folder that pattern ignores out of
+// the copy `git hop add` performs. Example:
 //
 //	# task-tracker state lives in the hub, never per worktree
 //	#-hop-#
@@ -24,41 +25,70 @@ import (
 // The comment block above the pattern is the nearest place git leaves free.
 const IgnoredCopyMarker = "#-hop-#"
 
-// checkIgnoreBatch caps the paths passed to one `git check-ignore` call so
-// a worktree with thousands of ignored entries never approaches ARG_MAX.
-const checkIgnoreBatch = 500
+// markerWarningNames caps the paths one warning names.
+const markerWarningNames = 20
 
-// ignoreRule is where one ignored entry's deciding pattern lives, as
-// reported by `git check-ignore -v`.
-type ignoreRule struct {
-	source string // ignore file path, relative to the worktree or absolute
-	line   int    // 1-based line in source
+// markersPossible reports whether some ignore file that applies to entries,
+// outside them, holds the marker. It errs towards true: a file that cannot
+// be read, or located, might hold it.
+func markersPossible(fs afero.Fs, g StatusRunner, worktreePath string, entries []string) bool {
+	seen := map[string]bool{}
+	for _, rel := range entries {
+		for dir := path.Dir(rel); !seen[dir]; dir = path.Dir(dir) {
+			seen[dir] = true
+			if mayHoldMarker(fs, filepath.Join(worktreePath, dir, ".gitignore")) {
+				return true
+			}
+		}
+	}
+	files, err := g.IgnoreFiles(worktreePath)
+	if err != nil {
+		return true
+	}
+	for _, f := range files {
+		if mayHoldMarker(fs, f) {
+			return true
+		}
+	}
+	return false
 }
 
-// markedIgnoredEntries returns the subset of entries whose deciding ignore
-// rule is preceded by a comment block containing IgnoredCopyMarker.
+func mayHoldMarker(fs afero.Fs, file string) bool {
+	data, err := afero.ReadFile(fs, file)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	return strings.Contains(string(data), IgnoredCopyMarker)
+}
+
+// markVerdicts says which of paths are not to be copied: SkipMarked for
+// those whose deciding rule carries the marker, SkipUnverified for those git
+// or the ignore file could not answer for. The error is the first reason for
+// the latter.
 //
-// It asks git which rule decided each entry rather than re-implementing
+// It asks git which rule decides each path rather than re-implementing
 // gitignore matching: precedence between nested files, negations, and the
 // global excludes file are git's business and easy to get subtly wrong.
-//
-// A failure to run or parse check-ignore is returned as a warning string,
-// never an error: the copy proceeds without marker skips, and the caller
-// tells the user why. A user relying on the marker must not be left
-// guessing why a marked directory reappeared.
-func markedIgnoredEntries(fs afero.Fs, g StatusRunner, worktreePath string, entries []string) (map[string]bool, []string) {
-	marked := map[string]bool{}
-	var warnings []string
-
-	rules, err := resolveIgnoreRules(g, worktreePath, entries)
+func markVerdicts(fs afero.Fs, g StatusRunner, worktreePath string, paths []string) (map[string]SkipReason, error) {
+	verdicts := map[string]SkipReason{}
+	matches, err := g.CheckIgnore(worktreePath, paths)
 	if err != nil {
-		return marked, []string{fmt.Sprintf("could not resolve ignore rules; %s markers not applied: %v", IgnoredCopyMarker, err)}
+		for _, p := range paths {
+			verdicts[p] = SkipUnverified
+		}
+		return verdicts, err
 	}
 
-	// Ignore files are read once each, however many entries point at them.
+	// Ignore files are read once each, however many paths point at them.
 	lines := map[string][]string{}
-	for rel, rule := range rules {
-		src := rule.source
+	unreadable := map[string]bool{}
+	var firstErr error
+	for i, m := range matches {
+		// A negation ignores nothing.
+		if m.Line == 0 || strings.HasPrefix(m.Pattern, "!") {
+			continue
+		}
+		src := m.Source
 		if !filepath.IsAbs(src) {
 			src = filepath.Join(worktreePath, src)
 		}
@@ -66,18 +96,22 @@ func markedIgnoredEntries(fs afero.Fs, g StatusRunner, worktreePath string, entr
 		if !ok {
 			data, err := afero.ReadFile(fs, src)
 			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("could not read %s to check for %s: %v", rule.source, IgnoredCopyMarker, err))
-				lines[src] = nil
-				continue
+				unreadable[src] = true
+				if firstErr == nil {
+					firstErr = fmt.Errorf("could not read %s: %w", m.Source, err)
+				}
 			}
 			content = strings.Split(string(data), "\n")
 			lines[src] = content
 		}
-		if patternMarked(content, rule.line) {
-			marked[rel] = true
+		switch {
+		case unreadable[src]:
+			verdicts[paths[i]] = SkipUnverified
+		case patternMarked(content, m.Line):
+			verdicts[paths[i]] = SkipMarked
 		}
 	}
-	return marked, warnings
+	return verdicts, firstErr
 }
 
 // patternMarked reports whether the comment block directly above the
@@ -97,81 +131,19 @@ func patternMarked(lines []string, line int) bool {
 	return false
 }
 
-// resolveIgnoreRules maps each entry to the ignore rule git says decided
-// it. Entries git cannot attribute — a directory collapsed by
-// --ignored=traditional whose own name matches no pattern — are absent
-// from the result; there is no rule to carry a marker for them.
-func resolveIgnoreRules(g StatusRunner, worktreePath string, entries []string) (map[string]ignoreRule, error) {
-	rules := map[string]ignoreRule{}
-	for start := 0; start < len(entries); start += checkIgnoreBatch {
-		end := start + checkIgnoreBatch
-		if end > len(entries) {
-			end = len(entries)
-		}
-		batch := entries[start:end]
-
-		// -v yields source and line; --non-matching keeps one record per
-		// path so the output can be checked against the request; --no-index
-		// stops an index entry from masking the rule (these paths are
-		// untracked anyway). -z is unavailable: git allows it only with
-		// --stdin. That is safe because ListIgnoredEntries already drops
-		// the quoted paths whose line form would be ambiguous.
-		args := append([]string{"check-ignore", "-v", "--non-matching", "--no-index", "--"}, batch...)
-		out, err := g.RunInDir(worktreePath, "git", args...)
-		if err != nil {
-			return nil, err
-		}
-		if err := parseCheckIgnore(out, batch, rules); err != nil {
-			return nil, err
+// unverifiedWarning is the one warning for everything left behind because it
+// could not be checked.
+func unverifiedWarning(skipped []IgnoredSkip, cause error) string {
+	var names []string
+	for _, s := range skipped {
+		if s.Reason == SkipUnverified {
+			names = append(names, s.Path)
 		}
 	}
-	return rules, nil
-}
-
-// parseCheckIgnore reads `check-ignore -v --non-matching` output, one
-// record per requested path: <source>:<line>:<pattern>\t<path>, with the
-// three fields before the tab empty ("::") when no rule matched.
-func parseCheckIgnore(out string, batch []string, rules map[string]ignoreRule) error {
-	var records []string
-	if trimmed := strings.TrimRight(out, "\n"); trimmed != "" {
-		records = strings.Split(trimmed, "\n")
+	more := ""
+	if n := len(names) - markerWarningNames; n > 0 {
+		names, more = names[:markerWarningNames], fmt.Sprintf(" and %d more", n)
 	}
-	if len(records) != len(batch) {
-		return fmt.Errorf("check-ignore returned %d records for %d paths", len(records), len(batch))
-	}
-	for _, rec := range records {
-		rule, path, ok := strings.Cut(rec, "\t")
-		if !ok {
-			return fmt.Errorf("check-ignore record %q: no path separator", rec)
-		}
-		if rule == "::" {
-			continue
-		}
-		source, line, err := splitIgnoreRule(rule)
-		if err != nil {
-			return fmt.Errorf("check-ignore record %q: %w", rec, err)
-		}
-		rules[path] = ignoreRule{source: source, line: line}
-	}
-	return nil
-}
-
-// splitIgnoreRule takes <source>:<line>:<pattern> apart. Both source and
-// pattern may themselves contain ':', so the line number is located as the
-// first ':'-delimited run of digits that is followed by another ':' — the
-// only split that leaves a valid line number in the middle.
-func splitIgnoreRule(rule string) (string, int, error) {
-	for i := 0; i < len(rule); i++ {
-		if rule[i] != ':' {
-			continue
-		}
-		j := strings.IndexByte(rule[i+1:], ':')
-		if j < 0 {
-			break
-		}
-		if n, err := strconv.Atoi(rule[i+1 : i+1+j]); err == nil && n > 0 {
-			return rule[:i], n, nil
-		}
-	}
-	return "", 0, fmt.Errorf("no <source>:<line>:<pattern> structure")
+	return fmt.Sprintf("could not check ignore rules for %s markers (%v); not copied: %s%s",
+		IgnoredCopyMarker, cause, strings.Join(names, ", "), more)
 }

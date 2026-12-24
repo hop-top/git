@@ -35,6 +35,8 @@ type GitInterface interface {
 	FetchRemote(dir, remote string) error
 	ListRemoteBranches(dir string) ([]string, error)
 	RunInDir(dir string, cmd string, args ...string) (string, error)
+	CheckIgnore(dir string, paths []string) ([]IgnoreMatch, error)
+	IgnoreFiles(dir string) ([]string, error)
 	Run(cmd string, args ...string) (string, error)
 	GetConfig(dir, key string) (string, error)
 	GetConfigRegex(dir, pattern string) (map[string]string, error)
