@@ -15,7 +15,7 @@ func (m *DepsManager) auditDeps(branch, worktreePath string, pm PackageManager) 
 	// IsGoVendorActive); without it doctor reported "missing vendor" for
 	// every Go repo that gitignores vendor/, and --fix materialised the
 	// unwanted directory.
-	if skipGoVendor(m.fs, pm, worktreePath) {
+	if skipGoVendor(m.fs, pm, worktreePath) || pm.skipReason != "" {
 		return Issue{}, false
 	}
 	lockfilePath, err := pm.FindLockfile(m.fs, worktreePath)

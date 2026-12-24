@@ -87,6 +87,9 @@ type PackageManager struct {
 	LockFiles   []string // Lockfile paths (in priority order)
 	DepsDir     string   // Where deps get installed
 	InstallCmd  []string // Install command
+	// skipReason, when set, is why this manager's install is left to the
+	// user: detected, but never installed or audited.
+	skipReason string
 }
 
 // HashLockfile computes SHA256 hash of lockfile (first 6 chars)
@@ -240,6 +243,7 @@ func getBuiltInPackageManagers() []PackageManager {
 			DepsDir:     "venv",
 			InstallCmd:  []string{"pip", "install", "-r", "requirements.txt"},
 		},
+		uvManager(),
 		{
 			Name:        "cargo",
 			DetectFiles: []string{"Cargo.toml"},
@@ -303,8 +307,17 @@ func LoadPackageManagers(globalConfig *config.GlobalConfig) ([]PackageManager, e
 	return result, nil
 }
 
-// DetectPackageManagers detects all package managers present in a worktree
+// DetectPackageManagers detects the package managers that install for a
+// worktree: those present, less the ones another supersedes (dropSuperseded).
 func DetectPackageManagers(fs afero.Fs, worktreePath string, availablePMs []PackageManager) ([]PackageManager, error) {
+	detected, err := detectAllPackageManagers(fs, worktreePath, availablePMs)
+	return dropSuperseded(detected), err
+}
+
+// detectAllPackageManagers detects all package managers present in a
+// worktree. Callers accounting for what is already there use it: a
+// superseded manager may have installed before.
+func detectAllPackageManagers(fs afero.Fs, worktreePath string, availablePMs []PackageManager) ([]PackageManager, error) {
 	detected := make([]PackageManager, 0)
 
 	for _, pm := range availablePMs {

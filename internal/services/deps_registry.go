@@ -138,7 +138,7 @@ func (r *DepsRegistry) RebuildFromWorktrees(fs afero.Fs, worktrees map[string]st
 	// Scan each worktree
 	for branch, worktreePath := range worktrees {
 		// Detect package managers in this worktree
-		detectedPMs, err := DetectPackageManagers(fs, worktreePath, pms)
+		detectedPMs, err := detectAllPackageManagers(fs, worktreePath, pms)
 		if err != nil {
 			return fmt.Errorf("failed to detect package managers in %s: %w", worktreePath, err)
 		}

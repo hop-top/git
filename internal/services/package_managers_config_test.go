@@ -33,6 +33,7 @@ func TestLoadPackageManagers_CustomConfig(t *testing.T) {
 				"yarn":      true,
 				"go":        true,
 				"pip":       true,
+				"uv":        true,
 				"cargo":     true,
 				"composer":  true,
 				"bundler":   true,
@@ -66,6 +67,7 @@ func TestLoadPackageManagers_CustomConfig(t *testing.T) {
 				"yarn":        true,
 				"go":          true,
 				"pip":         true,
+				"uv":          true,
 				"cargo":       true,
 				"composer":    true,
 				"bundler":     true,
@@ -85,6 +87,7 @@ func TestLoadPackageManagers_CustomConfig(t *testing.T) {
 				"yarn":     true,
 				"go":       true,
 				"pip":      true,
+				"uv":       true,
 				"cargo":    true,
 				"composer": true,
 				"bundler":  true,
@@ -341,7 +344,7 @@ func TestLoadPackageManagers_NilConfig(t *testing.T) {
 	}
 
 	// Should have exactly the built-in PMs
-	expectedCount := 8 // npm, pnpm, yarn, go, pip, cargo, composer, bundler
+	expectedCount := 9 // npm, pnpm, yarn, go, pip, uv, cargo, composer, bundler
 	if len(pms) != expectedCount {
 		t.Errorf("LoadPackageManagers(nil) returned %d PMs, want %d", len(pms), expectedCount)
 	}

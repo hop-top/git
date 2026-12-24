@@ -242,6 +242,7 @@ func TestLoadPackageManagers_BuiltInOnly(t *testing.T) {
 		"yarn":     true,
 		"go":       true,
 		"pip":      true,
+		"uv":       true,
 		"cargo":    true,
 		"composer": true,
 		"bundler":  true,

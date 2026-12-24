@@ -124,7 +124,7 @@ func DepsManagedPaths(m *DepsManager, worktreePath string) map[string]bool {
 	if m == nil {
 		return managed
 	}
-	detected, err := m.DetectInWorktree(worktreePath)
+	detected, err := detectAllPackageManagers(m.fs, worktreePath, m.PackageManagers)
 	if err != nil {
 		// Detection failure means we cannot prove a path is unmanaged.
 		// Return empty rather than a partial set; the caller treats an

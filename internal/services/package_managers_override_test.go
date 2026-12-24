@@ -421,9 +421,9 @@ func TestLoadPackageManagers_OverridePlusCustom(t *testing.T) {
 		t.Error("go should still be present")
 	}
 
-	// Total count should be 8 built-ins + 1 custom (npm is overridden, not added)
-	if len(pms) != 9 {
-		t.Errorf("LoadPackageManagers() returned %d PMs, want 9", len(pms))
+	// Total count should be 9 built-ins + 1 custom (npm is overridden, not added)
+	if len(pms) != 10 {
+		t.Errorf("LoadPackageManagers() returned %d PMs, want 10", len(pms))
 	}
 }
 

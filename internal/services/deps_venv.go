@@ -119,8 +119,11 @@ func lastLine(out []byte) string {
 // missingBinary names the program a Python manager needs when it is not in
 // PATH; ok is false for other managers, which are skipped silently.
 func (pm *PackageManager) missingBinary() (string, bool) {
-	if pm.Name != "pip" {
-		return "", false
+	switch pm.Name {
+	case "pip":
+		return pythonCommands[0], true
+	case "uv":
+		return pm.InstallCmd[0], true
 	}
-	return pythonCommands[0], true
+	return "", false
 }
