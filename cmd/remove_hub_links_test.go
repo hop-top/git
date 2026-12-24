@@ -140,6 +140,18 @@ func TestRemoveHub_NestedHub(t *testing.T) {
 	assert.Equal(t, "still used by "+w.path("a/nested"), rec.Reason)
 }
 
+// The hint names nothing to be run in a hub that goes with the removed one.
+func TestRemoveHub_NestedHubHint(t *testing.T) {
+	w := newDiskWorld(t)
+	w.hubs("a", "a/nested")
+	w.inState("a", "a/nested", "gone")
+	w.records("a", "a/nested", "gone")
+
+	_, out := w.removeAsPreviewed("a")
+
+	assert.Contains(t, out, "'git hop prune --all' forgets it")
+}
+
 // A ports.json entry naming the hub and no worktree is the hub's own.
 func TestRemoveHub_EntryNamingNoWorktree(t *testing.T) {
 	w := newDiskWorld(t)
