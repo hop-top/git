@@ -548,6 +548,26 @@ func TestGC_WalksOldLayoutLinksWithoutTheStoreLock(t *testing.T) {
 	assert.NoDirExists(t, other)
 }
 
+// A worktree added after that walk is walked under the lock.
+func TestGC_WalksAWorktreeAddedAfterTheOldLayoutWalk(t *testing.T) {
+	f := newLockFixture(t)
+	old := f.stored(t, "node_modules.abc123", false)
+	other := f.stored(t, "node_modules.def456", false)
+	scope := services.LinkScope{Worktrees: []string{f.node(t, "one")}, Complete: true}
+	t.Cleanup(services.SetOnOldLayoutWalkedForTest(func(int) {
+		late := f.node(t, "late")
+		require.NoError(t, os.Mkdir(filepath.Join(late, "sub"), 0o755))
+		require.NoError(t, os.Symlink(old, filepath.Join(late, "sub", "deps")))
+		scope.Worktrees = append(scope.Worktrees, late)
+	}))
+	dm := f.manager(t, nil, nil)
+	dm.SetLinkScopeLister(func() services.LinkScope { return scope })
+
+	assert.Equal(t, []string{"node_modules.def456"}, gc(t, dm, map[string]string{}, false))
+	assert.DirExists(t, old)
+	assert.NoDirExists(t, other)
+}
+
 // lstatCounter is the OS filesystem counting what is looked at.
 type lstatCounter struct {
 	afero.OsFs
