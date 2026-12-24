@@ -264,6 +264,11 @@ What exists when each hook runs:
 
 The `.env` and override exist only for a worktree with a Docker environment (a compose file); the deps only for a worktree with a detected package manager and lockfile. The set-up never fails the add: a generation or deps failure is reported, and `post-worktree-add` still fires, finding whatever did get set up.
 
+An add that was cut off runs `post-worktree-add` again when it is
+[finished](./error-recovery.md#interrupted-add), so write the hook to stand
+being run twice in one worktree. `pre-worktree-add` runs only before the
+worktree is created.
+
 > **Behaviour change.** `post-worktree-add` used to run before the set-up. A hook that writes its own `.env` now finds git-hop's already there, with the allocated `HOP_PORT_*` values: append to it (`>>`) rather than overwrite it, or the ports are lost. A hook that installs dependencies now finds them linked into the hopspace's shared store; installing again writes through that link into the store other worktrees share, so leave dependencies to git-hop.
 
 ## Clone hooks
