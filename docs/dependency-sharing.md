@@ -477,7 +477,9 @@ configuration stays.
 
 Two `--global` clones of one repository share a hopspace and its store. `git
 hop env gc` and `doctor` count an install as used when a worktree of any such
-hub links to it, whatever that worktree's lockfiles now are.
+hub links to it, whatever that worktree's lockfiles now are. The hubs are those
+`state.json` and the shared hopspace's own `hop.json` record, so one missing
+from either is still found.
 
 When it cannot be told whether an install is used, it is kept and the reason
 says why. Only hubs that could share the hopspace count: `--global` hubs of
@@ -485,9 +487,9 @@ the same repository. A broken hub of another one keeps nothing.
 
 | Reason names | What to do |
 |--------------|------------|
-| A hub that is gone | `git hop prune` |
-| A hub that cannot be read | Repair its `hop.json` or make it readable, or delete the folder and run `git hop prune` |
-| `state.json` cannot be read, so hubs cannot be listed | Repair `state.json`, or move it away |
+| A hub that is gone | The command it names: `git hop prune`, or `git hop doctor --fix` for a hub `state.json` does not record |
+| A hub that cannot be read | Repair its `hop.json` or make it readable |
+| `state.json` or the hopspace's `hop.json` cannot be read, so hubs cannot be listed | Repair the file it names; do not delete it |
 | A dependency folder that cannot be checked | Make it readable, or remove that worktree |
 
 Installs in the old layout can also be linked from hubs of other
