@@ -154,7 +154,8 @@ git hop add --task T-42                       # branch derived from the task
 3. Creates the worktree at `hops/&lt;branch&gt;`. Nothing already there is
    deleted: a file or a non-empty directory at that path is refused
    (exit status 1), and an empty directory is reused, as
-   `git worktree add` does
+   `git worktree add` does. What an interrupted checkout of the branch left
+   there is cleared away when it is nothing else
 4. Copies git-ignored local files from the fork-source worktree (see below)
 5. When mise is installed and the worktree has mise config, trusts it if
    the fork-source worktree's is trusted and the same (see [`hop.add.miseTrust`](./configuration#hopaddmisetrust))

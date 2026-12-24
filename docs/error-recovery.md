@@ -99,7 +99,9 @@ Successfully added branch feature-y
 **What is left:** the branch and, once git has checked it out, the worktree,
 with whatever had been copied, installed or written by a hook. Nothing in it is
 removed, and `hop.json` does not record it yet. (Interrupted during its own
-checkout, git removes the worktree itself; the branch stays.)
+checkout, git removes the worktree itself; the branch stays. Some of the folder
+can be left over: the next add clears it away when it holds nothing but what
+the checkout wrote, and refuses it otherwise.)
 
 **Resolution:** run the same command again.
 
@@ -118,7 +120,9 @@ The second run goes through the steps after the checkout again and leaves what
 is done alone:
 
 - files a killed checkout did not write are checked out; a file that is there
-  is never overwritten, and a warning names those that differ from the branch
+  is never overwritten, and a warning names those that differ from the branch.
+  What you staged stays staged, deletions too, and a warning names the files
+  left out for it
 - tracked files deleted after the checkout stay deleted, and a warning names
   them
 - ignored files that are missing are copied, each entry whole
@@ -149,29 +153,19 @@ remove -f -f <path>`).
 `SIGTERM`. A few steps take a moment to remove their temporary files first; a
 second Ctrl-C ends those at once too.
 
-**While its command still runs:** signalling git-hop alone (`kill <pid>`)
-leaves the command it was waiting for, git, an install or a hook, running.
-Until that one has ended, a second add of the branch is refused, and names it:
-
-```
-fatal: Failed to create worktree: another 'git hop add' is still working on it: /path/to/hops/feature-y
-hint: it was cut off, and its command 'npm' (process 4711) has not ended; wait for it, or end it with 'kill 4711'
-```
-
-A daemon or a server that command started does not count. Not covered are
-installs with pip and uv and `cargo fetch`, as for
-[dependency installs](./dependency-sharing.md) in general, and systems other
-than Linux and macOS: stop what is left there before you add again.
+A second add of the branch is refused while the first one runs. A command that
+outlives a killed git-hop (`kill <pid>`), git, an install or a hook, is not
+covered, as for [dependency installs](./dependency-sharing.md): stop it before
+you add again. Only a git still checking out is noticed, and add refused until
+it has ended.
 
 Where the add cannot be locked (a filesystem without file locks, a state
 directory that cannot be written), it warns and goes on: do not add the same
 worktree twice at the same time.
 
 `git hop remove` can create the default branch's worktree again, when `current`
-pointed at the one removed. Interrupted there, the removal is complete,
-recorded and reported, and remove ends with the signal's status; `git hop add
-<default-branch>` finishes the new worktree. `--merged` then removes no more
-and reports the rest as left, with the reason `interrupted`.
+pointed at the one removed. Interrupted there, the removal is complete and
+recorded; `git hop add <default-branch>` finishes the new worktree.
 
 ### Config Mismatches
 
