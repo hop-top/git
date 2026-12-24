@@ -20,6 +20,7 @@ import (
 //
 //	$XDG_STATE_HOME/git-hop/repair/<hub-basename>-<hash>/
 //	    repair.lock              held for the duration of a run, unlinked after
+//	    adds/<hash>.lock         one per add under way, or cut off (unfinished_add.go)
 //	    backups/repair-<ts>Z/    one snapshot per mutating run
 //
 // Keyed by hub path rather than by repository on purpose: repair exists to

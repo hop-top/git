@@ -96,6 +96,13 @@ add never deletes what it finds at the worktree path: a file or a
 non-empty directory there is refused, and an empty directory is reused,
 as 'git worktree add' does.
 
+An add that is cut off (Ctrl-C, a kill, a power loss) removes nothing that
+is in the new worktree. It ends with the signal's status (130 for Ctrl-C,
+143 for SIGTERM); run the same command again and add finishes the
+worktree: it checks out and copies what is missing, sets up the
+environment and dependencies, runs post-worktree-add again and records
+the worktree. pre-worktree-add is not run again.
+
 With --dry-run, add reports the resolved start-point and the setting
 that picked it, then the fetch, branch, worktree path, mise trust, hooks
 and environment start it would run, and stops: nothing is fetched,

@@ -101,7 +101,8 @@ type IgnoredSkip struct {
 }
 
 // Interrupted is returned by CopyIgnored when a signal arrived while the
-// ignore rules were being checked. Nothing has been copied then.
+// ignore rules were being checked. Nothing has been copied then; the
+// worktree itself is the caller's to finish.
 type Interrupted struct{ Signal os.Signal }
 
 func (i *Interrupted) Error() string { return "interrupted: " + i.Signal.String() }
@@ -263,6 +264,8 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 		return res, &Interrupted{Signal: sig}
 	}
 
+	place, done := newEntryPlacer(fs, g, dstWorktree, opts.DryRun)
+	defer done()
 	for _, p := range plans {
 		// The marker is the reason given over any other.
 		if v := verdicts[p.rel]; v.reason == SkipMarked {
@@ -301,7 +304,7 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 				fmt.Sprintf("could not create parent for %s: %v", p.rel, err))
 			continue
 		}
-		if err := node.copy(fs, srcWorktree, dstWorktree); err != nil {
+		if err := place(node, srcWorktree); err != nil {
 			res.Warnings = append(res.Warnings,
 				fmt.Sprintf("could not copy %s: %v", p.rel, err))
 			continue

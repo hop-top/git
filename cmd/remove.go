@@ -562,11 +562,6 @@ func removeBranchWorktreeOpts(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hub
 		output.Warn("Hook post-worktree-remove failed: %v", err)
 	}
 
-	// Update current symlink to point back to defaultBranch worktree
-	if err := updateCurrentToDefault(fs, g, hub, hubPath, newDefaultWorktreeCreator(fs, g)); err != nil {
-		output.Warn("Failed to update current symlink: %v", err)
-	}
-
 	// The branch is already out of hub.Config above, so restating the set
 	// here is what actually retires the removed path from the shell
 	// integration's cache. Left stale, the handler keeps announcing a
@@ -583,6 +578,13 @@ func removeBranchWorktreeOpts(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hub
 			RepoPath:     hubPath,
 		},
 	))
+
+	// Update current symlink to point back to defaultBranch worktree. Last,
+	// with the removal itself all recorded: making that worktree again can
+	// take long and be interrupted.
+	if err := updateCurrentToDefault(fs, g, hub, hubPath, newDefaultWorktreeCreator(fs, g)); err != nil {
+		output.Warn("Failed to update current symlink: %v", err)
+	}
 
 	if outcome.Failed {
 		output.Warn("Removed worktree %s; local branch %s kept: %s", branch, outcome.Branch, outcome.KeptReason)
@@ -935,6 +937,7 @@ func newDefaultWorktreeCreator(fs afero.Fs, g git.GitInterface) defaultWorktreeC
 			DefaultBranch: def,
 			MiseMode:      miseTrustMode(config.NewGitConfig(), nil),
 			EnvStart:      cli.DecideAutoEnvStart(nil, globalConfig),
+			RefreshRoots:  func() { refreshRootsCache(fs, hub, hubPath) },
 		})
 		return err
 	}

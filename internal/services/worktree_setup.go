@@ -49,9 +49,11 @@ func SetUpWorktree(fs afero.Fs, d *docker.Docker, t EnvTarget, globalConfig *con
 // "Dependencies installed." pair is gated on a package manager actually
 // being detected: for a plain project it would be misleading noise.
 func setUpWorktreeDeps(fs afero.Fs, t EnvTarget, globalConfig *config.GlobalConfig) bool {
-	// The worktree is new: an unfinished install recorded at its path was
-	// another one's.
-	DropInstallRecords(fs, t.HopspacePath, t.Root)
+	if !t.Resumed {
+		// The worktree is new: an unfinished install recorded at its path
+		// was another one's.
+		DropInstallRecords(fs, t.HopspacePath, t.Root)
+	}
 	dm, err := NewDepsManager(fs, t.HopspacePath, globalConfig)
 	if err != nil {
 		output.Warn("Failed to initialize dependency manager: %v", err)

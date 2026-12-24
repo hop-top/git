@@ -149,12 +149,18 @@ func (h *Hub) setConfig(cfg *config.HubConfig) {
 
 // AddBranch adds a branch to the hub config
 func (h *Hub) AddBranch(branchName, hopspaceBranch, worktreePath string) error {
+	return h.AddBranchEntry(branchName, config.HubBranch{
+		Path:           worktreePath, // Full path to worktree
+		HopspaceBranch: hopspaceBranch,
+	})
+}
+
+// AddBranchEntry adds a branch with everything its entry records, in one
+// write: a run that dies leaves all of it or nothing.
+func (h *Hub) AddBranchEntry(branchName string, entry config.HubBranch) error {
 	return h.Update(func(cfg *config.HubConfig) error {
 		// No symlinks needed, worktrees are accessed directly
-		cfg.Branches[branchName] = config.HubBranch{
-			Path:           worktreePath, // Full path to worktree
-			HopspaceBranch: hopspaceBranch,
-		}
+		cfg.Branches[branchName] = entry
 		return nil
 	})
 }

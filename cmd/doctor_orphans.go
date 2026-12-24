@@ -8,6 +8,7 @@ import (
 	"hop.top/git/internal/git"
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
+	"hop.top/git/internal/state"
 )
 
 // checkWorktreeState detects directories under the hopspace's hops/ that
@@ -57,7 +58,7 @@ func checkWorktreeState(fs afero.Fs, g git.GitInterface, hubPath string, opts do
 	for _, dir := range validator.ClassifyOrphanedDirectories(hopspace, hubPath, orphanedDirs) {
 		switch dir.Kind {
 		case hop.OrphanWorktree:
-			reportOrphanedWorktree(g, dir, r)
+			reportOrphanedWorktree(fs, g, hubPath, dir, r)
 		case hop.OrphanNotEmpty:
 			output.Error("  - %s: not empty; doctor removes only empty directories", dir.Rel)
 			output.Hint("move out what you want to keep from %s, then delete it", dir.Path)
@@ -79,12 +80,21 @@ func checkWorktreeState(fs afero.Fs, g git.GitInterface, hubPath string, opts do
 // it. 'git hop repair' records such a worktree in hop.json; one with
 // uncommitted changes only with --force-dirty, so that is the command
 // named then.
-func reportOrphanedWorktree(g git.GitInterface, dir hop.OrphanDir, r *doctorReport) {
+func reportOrphanedWorktree(fs afero.Fs, g git.GitInterface, hubPath string, dir hop.OrphanDir, r *doctorReport) {
 	wts := strings.Join(dir.Worktrees, ", ")
 	if len(dir.Worktrees) == 1 && dir.Worktrees[0] == dir.Path {
 		output.Error("  - %s: a worktree git has registered but hop.json does not record", dir.Rel)
 	} else {
 		output.Error("  - %s: holds a worktree git has registered but hop.json does not record: %s", dir.Rel, wts)
+	}
+	if len(dir.Worktrees) == 1 && hop.UnfinishedAdd(fs, hubPath, dir.Worktrees[0]) {
+		list, _ := g.WorktreeListPorcelain(hubPath)
+		if branch := listedBranch(list, dir.Worktrees[0]); branch != "" {
+			output.Hint("an interrupted 'git hop add' left it unfinished; run 'git hop add %s' again to finish it", branch)
+			r.unfixableIssue(doctorCheckWorktrees, dir.Path,
+				"an interrupted 'git hop add' left the worktree at %s unfinished; run 'git hop add %s' again to finish it", wts, branch)
+			return
+		}
 	}
 	dirty := false
 	for _, wt := range dir.Worktrees {
@@ -102,6 +112,17 @@ func reportOrphanedWorktree(g git.GitInterface, dir hop.OrphanDir, r *doctorRepo
 		"or remove it with 'git worktree remove' once its work is safe")
 	r.unfixableIssue(doctorCheckWorktrees, dir.Path,
 		"orphaned directory holds a worktree git has registered (%s); record it with 'git hop repair' or remove it with 'git worktree remove'", wts)
+}
+
+// listedBranch is the branch porcelain, the output of `git worktree list
+// --porcelain`, gives the worktree at path, "" when none.
+func listedBranch(porcelain, path string) string {
+	for _, wt := range parseWorktreeList(porcelain) {
+		if state.SamePath(wt.path, path) {
+			return wt.branch()
+		}
+	}
+	return ""
 }
 
 // fixEmptyOrphan removes the empty orphaned directory path under --fix,

@@ -27,6 +27,9 @@ type EnvTarget struct {
 	HubPath      string
 	HopspacePath string
 	Hub          *config.HubConfig
+	// Resumed says that an interrupted add of this worktree is being
+	// finished: an unfinished install recorded in it is its own.
+	Resumed bool
 	// Progress, when set, receives everything a start or stop says: the
 	// status lines, the manager's steps, hook output and the lifecycle
 	// command's stdout. `git hop env start/stop` and the automatic start
