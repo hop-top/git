@@ -36,11 +36,22 @@ func pruneGitWorktrees(fs afero.Fs, g git.GitInterface, st *state.State, dryRun 
 		if err != nil {
 			continue
 		}
-		for _, wt := range unregisteredWorktrees(fs, g, hub, h.path) {
+		missing := unregisteredWorktrees(fs, g, hub, h.path)
+		if !dryRun {
+			for _, wt := range missing {
+				if wt.Missing {
+					unlockUnfinished(g, h.path, wt.Path)
+				}
+			}
+			if list, err = g.WorktreeListPorcelain(h.path); err != nil {
+				continue
+			}
+		}
+		for _, wt := range missing {
 			if !wt.Missing {
 				continue
 			}
-			if reason, locked := worktreeLock(list, wt.Path); locked {
+			if reason, locked := worktreeLock(list, wt.Path); locked && !leftByAdd(reason, wt.Path) {
 				pruned = append(pruned, skipLockedEntry(pruneKindGitWorktree, "git worktree", h.repoID, wt.Branch, wt.Path, reason))
 				continue
 			}

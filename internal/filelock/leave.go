@@ -1,10 +1,12 @@
 package filelock
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
-// Leave drops the lock and leaves its file, as a run that dies does: for a
-// lock file that says, by being there unheld, that the work it guarded was
-// not finished. Safe to call on a never-acquired lock.
+// Leave drops the lock and leaves its file, with the note in it, as a run
+// that dies does. Safe to call on a never-acquired lock.
 func (l *Lock) Leave() error {
 	if l.file == nil {
 		return nil
@@ -14,13 +16,23 @@ func (l *Lock) Leave() error {
 	return err
 }
 
-// ShareWithChildren lets the processes started from now on hold the lock
-// too: when this one dies, it stays held until the last of them has ended.
-// Release and Leave drop it for all of them. It does nothing on Windows,
-// where the lock ends with this process.
-func (l *Lock) ShareWithChildren() error {
+// Note replaces what the lock file says, for ReadNote. The lock must be held.
+func (l *Lock) Note(text string) error {
 	if l.file == nil {
 		return errors.New("lock is not held")
 	}
-	return inheritable(l.file)
+	if err := l.file.Truncate(0); err != nil {
+		return err
+	}
+	_, err := l.file.WriteAt([]byte(text), 0)
+	return err
+}
+
+// ReadNote returns the note in the lock file at path, "" when there is none.
+func ReadNote(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }

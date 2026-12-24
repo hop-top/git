@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/spf13/afero"
+	"hop.top/git/internal/config"
 	"hop.top/git/internal/git"
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
@@ -32,6 +33,11 @@ func checkWorktreeState(fs afero.Fs, g git.GitInterface, hubPath string, opts do
 	if r.misplaced[filepath.Clean(hopspacePath)] {
 		output.Info("Hopspace not at %s. Skipping worktree state checks.", hopspacePath)
 		return
+	}
+
+	// One an earlier release's repair, or a kill at the very end, recorded.
+	for _, name := range sortedBranchNames(hub) {
+		reportUnfinishedAdd(fs, g, hubPath, config.ResolveWorktreePath(hub.Config.Branches[name].Path, hubPath), r)
 	}
 
 	hopspace, err := hop.LoadHopspace(fs, hopspacePath)
@@ -87,14 +93,8 @@ func reportOrphanedWorktree(fs afero.Fs, g git.GitInterface, hubPath string, dir
 	} else {
 		output.Error("  - %s: holds a worktree git has registered but hop.json does not record: %s", dir.Rel, wts)
 	}
-	if len(dir.Worktrees) == 1 && hop.UnfinishedAdd(fs, hubPath, dir.Worktrees[0]) {
-		list, _ := g.WorktreeListPorcelain(hubPath)
-		if branch := listedBranch(list, dir.Worktrees[0]); branch != "" {
-			output.Hint("an interrupted 'git hop add' left it unfinished; run 'git hop add %s' again to finish it", branch)
-			r.unfixableIssue(doctorCheckWorktrees, dir.Path,
-				"an interrupted 'git hop add' left the worktree at %s unfinished; run 'git hop add %s' again to finish it", wts, branch)
-			return
-		}
+	if len(dir.Worktrees) == 1 && reportUnfinishedAdd(fs, g, hubPath, dir.Worktrees[0], r) {
+		return
 	}
 	dirty := false
 	for _, wt := range dir.Worktrees {
@@ -112,6 +112,19 @@ func reportOrphanedWorktree(fs afero.Fs, g git.GitInterface, hubPath string, dir
 		"or remove it with 'git worktree remove' once its work is safe")
 	r.unfixableIssue(doctorCheckWorktrees, dir.Path,
 		"orphaned directory holds a worktree git has registered (%s); record it with 'git hop repair' or remove it with 'git worktree remove'", wts)
+}
+
+// reportUnfinishedAdd reports the worktree at path when an add of it has not
+// finished, and whether it did. Only add can finish it.
+func reportUnfinishedAdd(fs afero.Fs, g git.GitInterface, hubPath, path string, r *doctorReport) bool {
+	list, _ := g.WorktreeListPorcelain(hubPath)
+	notice := hop.UnfinishedAddNotice(fs, path, listedBranch(list, path))
+	if notice == "" {
+		return false
+	}
+	output.Hint("%s", notice)
+	r.unfixableIssue(doctorCheckWorktrees, path, "%s", notice)
+	return true
 }
 
 // listedBranch is the branch porcelain, the output of `git worktree list

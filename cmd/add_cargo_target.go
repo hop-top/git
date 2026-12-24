@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/afero"
 	"hop.top/git/internal/config"
@@ -22,14 +21,14 @@ import (
 // cloneCargoTarget gives the new worktree a copy-on-write clone of another
 // worktree's Cargo target/, for each of its projects, when
 // hop.add.cloneCargoTarget is set. base is
-// the worktree the new one forks from. A failure only warns; an interrupt
-// ends add once the partial clone is removed.
-func cloneCargoTarget(g git.GitInterface, hub *hop.Hub, worktreePath, base, defaultBranch string, gc *config.GitConfig) {
+// the worktree the new one forks from. A failure only warns. It returns
+// the signal that ended it, if one did, once the partial clone is removed.
+func cloneCargoTarget(g git.GitInterface, hub *hop.Hub, worktreePath, base, defaultBranch string, gc *config.GitConfig) os.Signal {
 	if !gc.GetBoolOrDefault(config.KeyAddCloneCargoTarget) {
-		return
+		return nil
 	}
 	dirs := cargoProjects(worktreePath)
-	sig := services.Interruptible(func(ctx context.Context) {
+	return services.Interruptible(func(ctx context.Context) {
 		services.CloneCargoTargets(ctx, services.CargoTargetRequest{
 			Dest:          worktreePath,
 			Preferred:     base,
@@ -42,12 +41,6 @@ func cloneCargoTarget(g git.GitInterface, hub *hop.Hub, worktreePath, base, defa
 			Getenv:        os.Getenv,
 		}, dirs, reportCargoTarget)
 	})
-	if sig != nil {
-		if s, ok := sig.(syscall.Signal); ok {
-			os.Exit(128 + int(s))
-		}
-		os.Exit(1)
-	}
 }
 
 // cargoTargetLines is what add says about res, the result for the project

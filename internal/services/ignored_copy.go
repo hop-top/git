@@ -206,7 +206,8 @@ func ListIgnoredEntries(g StatusRunner, worktreePath string) ([]string, error) {
 		p = strings.TrimSuffix(p, "/")
 		// Defence against a path escaping the worktree. git never emits
 		// one, but this list drives filesystem writes into a new worktree.
-		if filepath.IsAbs(p) || p == ".." || strings.HasPrefix(p, "../") {
+		// Nor is what a cut-off copy left one of the user's.
+		if isStage(p) || filepath.IsAbs(p) || p == ".." || strings.HasPrefix(p, "../") {
 			continue
 		}
 		entries = append(entries, p)
@@ -264,8 +265,11 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 		return res, &Interrupted{Signal: sig}
 	}
 
-	place, done := newEntryPlacer(fs, g, dstWorktree, opts.DryRun)
-	defer done()
+	var placer *entryPlacer
+	if !opts.DryRun {
+		placer = newEntryPlacer(fs, dstWorktree)
+		defer placer.done()
+	}
 	for _, p := range plans {
 		// The marker is the reason given over any other.
 		if v := verdicts[p.rel]; v.reason == SkipMarked {
@@ -304,7 +308,7 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 				fmt.Sprintf("could not create parent for %s: %v", p.rel, err))
 			continue
 		}
-		if err := place(node, srcWorktree); err != nil {
+		if err := placer.place(node, srcWorktree); err != nil {
 			res.Warnings = append(res.Warnings,
 				fmt.Sprintf("could not copy %s: %v", p.rel, err))
 			continue

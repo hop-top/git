@@ -34,6 +34,10 @@ type removeRecord struct {
 	// with the volume data in it.
 	Volumes     string   `json:"volumes,omitempty" yaml:"volumes,omitempty" jsonschema:"enum=kept,enum=deleted,description=Hub and hopspace records: what the removal did (with --dry-run: would do) with the volume data in it. kept is the default: moved aside to $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/<name>-<UTC> or left in place when it cannot be moved or the hopspace stays; deleted is --delete-volumes; absent when it holds none"`
 	VolumePaths []string `json:"volume_paths,omitempty" yaml:"volume_paths,omitempty" jsonschema:"description=Where the kept volume data is now or where the deleted data was; with --dry-run where it is now"`
+
+	// interrupted is set when a signal came while the default branch's
+	// worktree was made again, after this removal.
+	interrupted *interruptedError
 }
 
 const (

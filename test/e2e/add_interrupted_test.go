@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -42,6 +43,7 @@ func newCutOff(t *testing.T) *cutOff {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.HubPath = filepath.Join(root, "hub")
 	c := &cutOff{TestEnv: e, t: t, sync: filepath.Join(root, "sync"),
 		main: filepath.Join(root, "hub", "hops", "main"), tree: filepath.Join(root, "hub", "hops", "x")}
 	tools := filepath.Join(root, "tools")
@@ -74,7 +76,8 @@ func newCutOff(t *testing.T) *cutOff {
 		WriteFile(t, filepath.Join(seed, name), content)
 	}
 	script(filepath.Join(seed, ".git-hop", "hooks", "post-worktree-add"),
-		"cd \"$GIT_HOP_WORKTREE_PATH\"\necho \"$GIT_HOP_BRANCH\" >> \"$SYNC/hooks\"\necho made > by-hook.txt\nblock hook\n")
+		"echo $$ > \"$SYNC/hook-pid\"\n[ -z \"$DAEMON\" ] || { (while [ ! -e \"$SYNC/stop\" ]; do sleep 0.05; done) >/dev/null 2>&1 & }\n"+
+			"cd \"$GIT_HOP_WORKTREE_PATH\"\necho \"$GIT_HOP_BRANCH\" >> \"$SYNC/hooks\"\necho made > by-hook.txt\nblock hook\n")
 	c.RunCommand(t, seed, "git", "init", "-q")
 	c.RunCommand(t, seed, "git", "add", "-A")
 	c.RunCommand(t, seed, "git", "commit", "-qm", "init")
@@ -158,6 +161,22 @@ func (c *cutOff) entry() map[string]any {
 		c.t.Fatal(err)
 	}
 	return hub.Branches["x"]
+}
+
+// editHopJSON changes the branches of hop.json.
+func (c *cutOff) editHopJSON(edit func(branches map[string]any)) {
+	c.t.Helper()
+	path := filepath.Join(c.HubPath, "hop.json")
+	var hub map[string]any
+	data, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(data, &hub) != nil {
+		c.t.Fatal(err, string(data))
+	}
+	edit(hub["branches"].(map[string]any))
+	if data, err = json.Marshal(hub); err != nil {
+		c.t.Fatal(err)
+	}
+	WriteFile(c.t, path, string(data))
 }
 
 // wantComplete checks that x has everything add gives a worktree.
@@ -284,61 +303,231 @@ func TestAdd_CopyCutOff(t *testing.T) {
 	if exists(filepath.Join(c.tree, "cache")) {
 		t.Error("half of cache/ is in the worktree")
 	}
+	if left, _ := filepath.Glob(filepath.Join(c.tree, ".git-hop-copy-*")); len(left) != 1 {
+		t.Errorf("staged in the worktree, on its own volume: %v", left)
+	}
+	if out := c.RunCommand(t, c.tree, "git", "status", "--porcelain"); out != "" {
+		t.Errorf("git status shows what was cut off:\n%s", out)
+	}
 	c.RunGitHop(t, c.main, "add", "x")
 	c.wantComplete()
-	if left, _ := filepath.Glob(filepath.Join(c.HubPath, "git-hop-tmp", "*")); len(left) > 0 {
+	if left, _ := filepath.Glob(filepath.Join(c.tree, ".git-hop-copy-*")); len(left) > 0 {
 		t.Errorf("left behind: %v", left)
 	}
 }
 
-// What an add started may outlive it (kill <pid>): the add counts as running
-// until that has ended, so two never work on one worktree.
+// The command an add waits for may outlive it (kill <pid>), and counts as the
+// add running. A daemon that command left behind does not.
 func TestAdd_RefusedWhileAnotherRuns(t *testing.T) {
 	t.Parallel()
 	c := newCutOff(t)
+	c.EnvVars = append(c.EnvVars, "DAEMON=1")
+	t.Cleanup(func() { WriteFile(t, filepath.Join(c.sync, "stop"), "") })
 	cmd := c.start("hook", c.main, "add", "x")
-	refused := func(when string) {
+	refused := func(when, want string) {
 		t.Helper()
 		for _, args := range [][]string{{"add", "x"}, {"add", "x", "-n"}} {
 			_, errOut, code := c.RunCommandWithExit(t, c.main, c.BinPath, args...)
-			if code != 1 || !strings.Contains(errOut, "another 'git hop add' is still working on it") {
-				t.Errorf("%v %s: exit %d\n%s", args, when, code, errOut)
+			if code != 1 || !strings.Contains(errOut, "another 'git hop add' is still working on it") || !strings.Contains(errOut, want) {
+				t.Errorf("%v %s: exit %d, want %q\n%s", args, when, code, want, errOut)
 			}
 		}
 	}
-	refused("while the add runs")
+	refused("while the add runs", "hops/x")
+	_, errOut, _ := c.RunCommandWithExit(t, c.main, c.BinPath, "repair", "--force-dirty")
+	if c.entry() != nil || !strings.Contains(errOut, "'git hop add' is still working on the worktree at") {
+		t.Errorf("repair while the add runs: entry %v\n%s", c.entry(), errOut)
+	}
 	if got := c.cut(cmd, syscall.SIGTERM, false); got != 143 {
 		t.Errorf("exit status %d, want 143", got)
 	}
-	refused("while its hook runs")
-	WriteFile(t, filepath.Join(c.sync, "go"), "")
-	c.until("over", func() bool { return errors.Is(syscall.Kill(-cmd.Process.Pid, 0), syscall.ESRCH) })
+	data, err := os.ReadFile(filepath.Join(c.sync, "hook-pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := strings.TrimSpace(string(data))
+	refused("while its hook runs", "its command 'post-worktree-add' (process "+pid+") has not ended; wait for it, or end it with 'kill "+pid+"'")
+	c.RunCommand(t, c.main, "kill", pid)
+	n, err := strconv.Atoi(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.until("hook ended", func() bool { return errors.Is(syscall.Kill(n, 0), syscall.ESRCH) })
+	if err := syscall.Kill(-cmd.Process.Pid, 0); err != nil {
+		t.Errorf("the daemon is not running: %v", err)
+	}
 	c.RunGitHop(t, c.main, "add", "x")
 	c.wantComplete()
 }
 
-// An unfinished worktree can be dropped instead.
-func TestRemove_UnfinishedWorktree(t *testing.T) {
+// Where the add cannot be locked it warns once and goes on, and what it left
+// is finished all the same.
+func TestAdd_WithoutALock(t *testing.T) {
+	t.Parallel()
+	c := newCutOff(t)
+	state := filepath.Join(c.StateHome, "git-hop")
+	if err := os.RemoveAll(filepath.Join(state, "adds")); err != nil {
+		t.Fatal(err)
+	}
+	WriteFile(t, filepath.Join(state, "adds"), "in the way")
+	c.cut(c.start("npm", c.main, "add", "x"), syscall.SIGKILL, true)
+	if out := c.RunGitHopCombined(t, c.main, "add", "x"); strings.Count(out, "warning: cannot lock ") != 1 {
+		t.Errorf("want one warning:\n%s", out)
+	}
+	c.wantComplete()
+}
+
+// A refused add leaves the mark for the one that can finish the worktree.
+func TestAdd_RefusedKeepsItUnfinished(t *testing.T) {
 	t.Parallel()
 	c := newCutOff(t)
 	c.cut(c.start("npm", c.main, "add", "x"), syscall.SIGKILL, true)
-	c.RunGitHop(t, c.main, "remove", "x", "--no-prompt")
-	if exists(c.tree) {
-		t.Error("the worktree is still there")
+	c.RunCommand(t, c.tree, "git", "switch", "-q", "-c", "y")
+	for _, args := range [][]string{{"add", "x"}, {"add", "x", "-n"}} {
+		_, errOut, code := c.RunCommandWithExit(t, c.main, c.BinPath, args...)
+		if code != 1 || !strings.Contains(errOut, "unfinished, and it is on 'y' now") {
+			t.Errorf("%v: exit %d\n%s", args, code, errOut)
+		}
+	}
+	c.RunCommand(t, c.tree, "git", "switch", "-q", "x")
+	c.RunGitHop(t, c.main, "add", "x")
+	c.wantComplete()
+}
+
+// repair does not pass an unfinished worktree off as done; one that was
+// recorded all the same is reported by doctor and finished by add.
+func TestRepair_LeavesUnfinishedWorktree(t *testing.T) {
+	t.Parallel()
+	c := newCutOff(t)
+	c.cut(c.start("npm", c.main, "add", "x"), syscall.SIGKILL, true)
+	const want = "run 'git hop add x' again to finish it"
+	if _, errOut, code := c.RunCommandWithExit(t, c.main, c.BinPath, "repair", "--force-dirty"); code != 0 || !strings.Contains(errOut, want) {
+		t.Errorf("repair: exit %d\n%s", code, errOut)
+	}
+	if c.entry() != nil {
+		t.Error("repair recorded the unfinished worktree")
+	}
+	c.editHopJSON(func(branches map[string]any) {
+		branches["x"] = map[string]any{"path": c.tree, "hopspaceBranch": "x", "exists": true}
+	})
+	if _, errOut, code := c.RunCommandWithExit(t, c.main, c.BinPath, "doctor"); code != 1 || !strings.Contains(errOut, want) {
+		t.Errorf("doctor: exit %d\n%s", code, errOut)
 	}
 	c.RunGitHop(t, c.main, "add", "x")
 	c.wantComplete()
 }
 
-// A worktree made with plain git is not taken for an unfinished add.
-func TestAdd_PlainGitWorktreeRefused(t *testing.T) {
+// After a killed checkout, staging a file makes an index: what it lacks is
+// not taken for deleted.
+func TestAdd_KilledCheckoutWithAnIndex(t *testing.T) {
 	t.Parallel()
 	c := newCutOff(t)
-	c.RunCommand(t, c.HubPath, "git", "worktree", "add", "-q", c.tree, "-b", "x")
-	_, errOut, code := c.RunCommandWithExit(t, c.main, c.BinPath, "add", "x")
-	if code != 1 || !strings.Contains(errOut, "already exists") {
-		t.Errorf("exit %d\n%s", code, errOut)
+	c.cut(c.start("checkout", c.main, "add", "x"), syscall.SIGKILL, true)
+	gitDir := strings.TrimSpace(c.RunCommand(t, c.tree, "git", "rev-parse", "--absolute-git-dir"))
+	if err := os.Remove(filepath.Join(gitDir, "index.lock")); err != nil {
+		t.Fatal(err)
 	}
+	WriteFile(t, filepath.Join(c.tree, "mine.txt"), "mine\n")
+	c.RunCommand(t, c.tree, "git", "add", "mine.txt")
+	c.RunGitHop(t, c.main, "add", "x")
+	c.wantComplete()
+	if out := c.RunCommand(t, c.tree, "git", "status", "--porcelain"); out != "A  mine.txt\n?? by-hook.txt\n" {
+		t.Errorf("status:\n%s", out)
+	}
+}
+
+// Tracked files deleted from an unfinished worktree are the user's doing:
+// they stay deleted, and are named.
+func TestAdd_FinishNamesMissingFiles(t *testing.T) {
+	t.Parallel()
+	c := newCutOff(t)
+	c.cut(c.start("npm", c.main, "add", "x"), syscall.SIGKILL, true)
+	if err := os.Remove(filepath.Join(c.tree, "z.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if out := c.RunGitHopCombined(t, c.main, "add", "x"); !strings.Contains(out, "tracked files are missing from the worktree, and stay so: z.txt\n") {
+		t.Errorf("no warning:\n%s", out)
+	}
+	if exists(filepath.Join(c.tree, "z.txt")) {
+		t.Error("z.txt is back")
+	}
+}
+
+// A .env that cannot be moved to the trash is not written over.
+func TestAdd_FinishKeepsEnvItCannotMove(t *testing.T) {
+	t.Parallel()
+	c := newCutOff(t)
+	WriteFile(t, filepath.Join(c.RootDir, "tools", "docker"),
+		"#!/bin/sh\ncase \"$*\" in *--services*) echo web;; *--volumes*) ;; *) echo 'services: {web: {image: x}}';; esac\n")
+	if err := os.Chmod(filepath.Join(c.RootDir, "tools", "docker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	WriteFile(t, filepath.Join(c.main, "compose.yml"), "services:\n  web:\n    image: x\n")
+	c.RunCommand(t, c.main, "git", "add", "compose.yml")
+	c.RunCommand(t, c.main, "git", "commit", "-qm", "compose")
+	c.cut(c.start("hook", c.main, "add", "x"), syscall.SIGKILL, true)
+	env := filepath.Join(c.tree, ".env")
+	was, err := os.ReadFile(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := strings.Replace(string(was), "HOP_PORT_WEB=", "HOP_PORT_WEB=9", 1)
+	if mine == string(was) {
+		t.Fatalf(".env has no port to edit:\n%s", was)
+	}
+	WriteFile(t, env, mine)
+	backups := filepath.Join(c.DataHome, "backups")
+	if err := os.RemoveAll(backups); err != nil {
+		t.Fatal(err)
+	}
+	WriteFile(t, backups, "in the way")
+	if out := c.RunGitHopCombined(t, c.main, "add", "x"); !strings.Contains(out, "so the environment is not set up") {
+		t.Errorf("no warning:\n%s", out)
+	}
+	if got, err := os.ReadFile(env); err != nil || string(got) != mine {
+		t.Errorf(".env = %q, %v; want %q", got, err, mine)
+	}
+	c.wantComplete()
+}
+
+// An unfinished worktree can be dropped instead, and the mark goes with it: a
+// worktree made with plain git at the same path is not taken for one.
+func TestRemove_UnfinishedWorktree(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"checkout", "npm"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			c := newCutOff(t)
+			c.cut(c.start(stage, c.main, "add", "x"), syscall.SIGKILL, true)
+			args := []string{"remove", "x", "--no-prompt"}
+			if stage == "checkout" {
+				args = append(args, "--no-verify") // files are missing
+			}
+			c.RunGitHop(t, c.main, append(args, "-n")...)
+			c.RunGitHop(t, c.main, args...)
+			if exists(c.tree) {
+				t.Error("the worktree is still there")
+			}
+			c.RunCommand(t, c.HubPath, "git", "worktree", "add", "-q", c.tree, "-b", "x")
+			_, errOut, code := c.RunCommandWithExit(t, c.main, c.BinPath, "add", "x")
+			if code != 1 || !strings.Contains(errOut, "already exists") {
+				t.Errorf("exit %d\n%s", code, errOut)
+			}
+		})
+	}
+}
+
+// A killed checkout whose folder the user deleted is pruned as any other.
+func TestPrune_KilledCheckoutDeleted(t *testing.T) {
+	t.Parallel()
+	c := newCutOff(t)
+	c.cut(c.start("checkout", c.main, "add", "x"), syscall.SIGKILL, true)
+	if err := os.RemoveAll(c.tree); err != nil {
+		t.Fatal(err)
+	}
+	c.RunGitHop(t, c.main, "prune")
+	c.RunGitHop(t, c.main, "add", "x")
+	c.wantComplete()
 }
 
 // --from is held to on the unfinished worktree too.
@@ -363,35 +552,45 @@ func TestAdd_FinishWithFrom(t *testing.T) {
 
 // remove makes the default branch's worktree again when 'current' pointed at
 // the one removed. Cut off there, the removal itself is all recorded, and
-// add finishes the worktree.
+// add finishes the worktree. Its result is printed before it ends as the signal
+// would have it, whether or not the signal reached the hook too.
 func TestRemove_CutOffRecreatingDefault(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		signal syscall.Signal
+		group  bool
+	}{{"Ctrl-C", syscall.SIGINT, true}, {"kill", syscall.SIGTERM, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testRemoveCutOff(t, tc.signal, tc.group)
+		})
+	}
+}
+
+func testRemoveCutOff(t *testing.T, sig syscall.Signal, group bool) {
 	c := newCutOff(t)
 	events := filepath.Join(c.RootDir, "events.jsonl")
 	c.RunCommand(t, c.main, "git", "config", "--global", "hop.events.sink", "jsonl")
 	c.RunCommand(t, c.main, "git", "config", "--global", "hop.events.path", events)
 	c.RunGitHop(t, c.main, "add", "x")
 	c.RunCommand(t, c.HubPath, "git", "worktree", "remove", "--force", c.main)
-	hopJSON := filepath.Join(c.HubPath, "hop.json")
-	var hub map[string]any
-	if data, err := os.ReadFile(hopJSON); err != nil || json.Unmarshal(data, &hub) != nil {
-		t.Fatal(err, string(data))
-	}
-	delete(hub["branches"].(map[string]any), "main")
-	data, err := json.Marshal(hub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	WriteFile(t, hopJSON, string(data))
+	c.editHopJSON(func(branches map[string]any) { delete(branches, "main") })
 
-	cmd := c.start("hook", c.HubPath, "remove", "x", "--no-prompt", "--force", "--no-verify")
-	if got := c.cut(cmd, syscall.SIGINT, true); got != 130 {
-		t.Errorf("exit status %d, want 130", got)
+	cmd := c.start("hook", c.HubPath, "remove", "x", "--no-prompt", "--force", "--no-verify", "--json")
+	if got, want := c.cut(cmd, sig, group), 128+int(sig); got != want {
+		t.Errorf("exit status %d, want %d", got, want)
+	}
+	if recs := c.removed(); len(recs) != 1 || recs[0].Branch != "x" || !recs[0].Removed {
+		t.Errorf("result = %+v", recs)
+	}
+	if exists(filepath.Join(c.HubPath, "current")) {
+		t.Error("current dangles")
 	}
 	if c.entry() != nil {
 		t.Error("hop.json still records x")
 	}
-	data, err = os.ReadFile(events)
+	data, err := os.ReadFile(events)
 	if err != nil || !bytes.Contains(data, []byte(`"topic":"git.runtime.worktree.removed"`)) {
 		t.Errorf("no worktree.removed event (%v):\n%s", err, data)
 	}
@@ -403,5 +602,68 @@ func TestRemove_CutOffRecreatingDefault(t *testing.T) {
 	c.RunGitHop(t, c.HubPath, "add", "main")
 	if got, err := os.ReadFile(filepath.Join(c.main, "slow.txt")); err != nil || string(got) != "slow\n" {
 		t.Errorf("main: slow.txt = %q, %v", got, err)
+	}
+}
+
+type removedRecord struct {
+	Branch  string
+	Removed bool
+	Reason  string
+}
+
+// removed is the result, under --json, of the remove that was cut off.
+func (c *cutOff) removed() []removedRecord {
+	c.t.Helper()
+	log, err := os.ReadFile(filepath.Join(c.RootDir, "cut.log"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	// stderr is in it too; the result is the array.
+	var recs []removedRecord
+	from, to := bytes.Index(log, []byte("[\n")), bytes.LastIndexByte(log, ']')
+	if from < 0 || to < from || json.Unmarshal(log[from:to+1], &recs) != nil {
+		c.t.Errorf("no result:\n%s", log)
+	}
+	return recs
+}
+
+// Cut off there, --merged removes no more and says so for each it leaves.
+func TestRemoveMerged_CutOffRecreatingDefault(t *testing.T) {
+	t.Parallel()
+	c := newCutOff(t)
+	for _, branch := range []string{"x", "y", "w"} { // current points at w, the first to go
+		c.RunGitHop(t, c.main, "add", branch)
+	}
+	c.RunCommand(t, c.HubPath, "git", "worktree", "remove", "--force", c.main)
+	c.editHopJSON(func(branches map[string]any) { delete(branches, "main") })
+	for _, branch := range []string{"w", "x", "y"} {
+		if err := os.Remove(filepath.Join(c.HubPath, "hops", branch, "by-hook.txt")); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	cmd := c.start("hook", c.HubPath, "remove", "--merged", "--no-prompt", "--json")
+	if got := c.cut(cmd, syscall.SIGINT, true); got != 130 {
+		t.Errorf("exit status %d, want 130", got)
+	}
+	recs := c.removed()
+	if len(recs) != 3 {
+		t.Fatalf("result = %+v, want three records", recs)
+	}
+	for i, want := range []removedRecord{{"w", true, ""}, {"x", false, "interrupted"}, {"y", false, "interrupted"}} {
+		if there := exists(filepath.Join(c.HubPath, "hops", want.Branch)); recs[i] != want || there == want.Removed {
+			t.Errorf("%+v, want %+v; its worktree is there: %v", recs[i], want, there)
+		}
+	}
+}
+
+// --merged leaves a worktree that is not finished, however merged its branch
+// looks.
+func TestRemoveMerged_LeavesUnfinished(t *testing.T) {
+	t.Parallel()
+	c := newCutOff(t)
+	c.cut(c.start("npm", c.main, "add", "x"), syscall.SIGKILL, true)
+	c.RunGitHop(t, c.main, "remove", "--merged", "--no-prompt")
+	if !exists(c.tree) {
+		t.Error("the worktree is gone")
 	}
 }

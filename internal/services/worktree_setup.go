@@ -34,11 +34,13 @@ func SetUpWorktree(fs afero.Fs, d *docker.Docker, t EnvTarget, globalConfig *con
 	if t.Hub != nil {
 		org, repo = t.Hub.Repo.Org, t.Hub.Repo.Repo
 	}
-	env, err := GenerateWorktreeEnv(fs, d, t.HopspacePath, t.HubPath, t.Root, t.Branch, org, repo)
-	if err != nil {
-		output.Error("Failed to generate environment: %v", err)
-	} else {
-		s.Env = env
+	if !t.KeepEnv {
+		env, err := GenerateWorktreeEnv(fs, d, t.HopspacePath, t.HubPath, t.Root, t.Branch, org, repo)
+		if err != nil {
+			output.Error("Failed to generate environment: %v", err)
+		} else {
+			s.Env = env
+		}
 	}
 	s.DepsInstalled = setUpWorktreeDeps(fs, t, globalConfig)
 	return s

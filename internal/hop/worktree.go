@@ -34,6 +34,10 @@ type WorktreeManager struct {
 	// HEAD and leave the branch uncreated, for a caller that creates the
 	// branch inside the new worktree (git flow start).
 	Detach bool
+
+	// LockReason, when set, leaves a new worktree locked with it, from
+	// before its checkout on.
+	LockReason string
 }
 
 // NewWorktreeManager creates a new manager
@@ -153,7 +157,7 @@ func (m *WorktreeManager) CreateWorktree(hopspace *Hopspace, hubPath string, bra
 
 	if m.Detach {
 		commit := pinStartPoint(m.git, baseWorktreePath, wb.addDir, resolvedBase)
-		if _, err := m.git.RunInDir(wb.addDir, "git", "worktree", "add", "--detach", worktreePath, commit); err != nil {
+		if err := git.WorktreeAdd(m.git, m.LockReason, wb.addDir, "--detach", worktreePath, commit); err != nil {
 			return "", fmt.Errorf("failed to create worktree: %w", err)
 		}
 		return worktreePath, nil
@@ -177,7 +181,11 @@ func (m *WorktreeManager) CreateWorktree(hopspace *Hopspace, hubPath string, bra
 	if wb.addDir != baseWorktreePath {
 		resolvedBase = pinStartPoint(m.git, baseWorktreePath, wb.addDir, resolvedBase)
 	}
-	if err := m.git.CreateWorktree(wb.addDir, branch, worktreePath, resolvedBase, forceCreate, trackBranch); err != nil {
+	creator := m.git
+	if real, ok := m.git.(*git.Git); ok && m.LockReason != "" {
+		creator = real.LockingWorktrees(m.LockReason)
+	}
+	if err := creator.CreateWorktree(wb.addDir, branch, worktreePath, resolvedBase, forceCreate, trackBranch); err != nil {
 		return "", fmt.Errorf("failed to create worktree: %w", err)
 	}
 

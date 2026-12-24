@@ -87,19 +87,22 @@ func forkSource(fs afero.Fs, g git.GitInterface, hub *hop.Hub, start addStartPoi
 // override, when non-nil, is an explicit --[no-]copy-ignored from the
 // command line and wins over the hop.add.copyIgnored config key. The
 // source is start.Source when the start-point came from a worktree (cwd),
-// else resolveCopySource's pick.
-func copyIgnoredIntoWorktree(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath, dstWorktree string, start addStartPoint, globalConfig *config.GlobalConfig, gc *config.GitConfig, override *bool) {
-	runCopyIgnored(fs, g, hub, hopspacePath, dstWorktree, start, globalConfig, gc, override, false)
+// else resolveCopySource's pick. It returns the signal that ended it, if one
+// did.
+func copyIgnoredIntoWorktree(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath, dstWorktree string, start addStartPoint, globalConfig *config.GlobalConfig, gc *config.GitConfig, override *bool) os.Signal {
+	return runCopyIgnored(fs, g, hub, hopspacePath, dstWorktree, start, globalConfig, gc, override, false)
 }
 
 // previewCopyIgnored is the dry-run twin of copyIgnoredIntoWorktree: same
 // source, same filters, same decisions, nothing written. It lists every
 // entry the real run will copy and every one it will skip with the reason.
 func previewCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath, dstWorktree string, start addStartPoint, globalConfig *config.GlobalConfig, gc *config.GitConfig, override *bool) {
-	runCopyIgnored(fs, g, hub, hopspacePath, dstWorktree, start, globalConfig, gc, override, true)
+	if sig := runCopyIgnored(fs, g, hub, hopspacePath, dstWorktree, start, globalConfig, gc, override, true); sig != nil {
+		os.Exit(services.SignalExitCode(sig))
+	}
 }
 
-func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath, dstWorktree string, start addStartPoint, globalConfig *config.GlobalConfig, gc *config.GitConfig, override *bool, dryRun bool) {
+func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath, dstWorktree string, start addStartPoint, globalConfig *config.GlobalConfig, gc *config.GitConfig, override *bool, dryRun bool) os.Signal {
 	enabled := gc.GetBoolOrDefault(config.KeyAddCopyIgnored)
 	if override != nil {
 		enabled = *override
@@ -108,17 +111,17 @@ func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath,
 		if dryRun {
 			output.Info("[dry-run] Would not copy ignored entries (disabled)")
 		}
-		return
+		return nil
 	}
 
 	srcWorktree := forkSource(fs, g, hub, start)
 	if srcWorktree == "" {
 		output.Warn("could not determine a source worktree to copy ignored files from; skipping (disable this message with 'git config %s false')",
 			config.KeyAddCopyIgnored)
-		return
+		return nil
 	}
 	if srcWorktree == dstWorktree && !dryRun {
-		return
+		return nil
 	}
 
 	maxBytes := gc.GetSizeOrDefault(config.KeyAddCopyIgnoredMaxSize)
@@ -144,13 +147,11 @@ func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath,
 	})
 	var interrupted *services.Interrupted
 	if errors.As(err, &interrupted) {
-		// End as the signal would have. Nothing of the copy is left; the
-		// next add of the branch finishes the worktree.
-		os.Exit(services.SignalExitCode(interrupted.Signal))
+		return interrupted.Signal
 	}
 	if err != nil {
 		output.Warn("could not copy ignored files: %v", err)
-		return
+		return nil
 	}
 
 	for _, w := range res.Warnings {
@@ -159,7 +160,7 @@ func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath,
 
 	if dryRun {
 		reportCopyIgnoredPreview(res, srcWorktree)
-		return
+		return nil
 	}
 
 	// Skips must never be silent — a user who does not see the message
@@ -194,6 +195,7 @@ func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath,
 			}
 		}
 	}
+	return nil
 }
 
 // skipDescription says why an entry is skipped, in terms a user can act on.

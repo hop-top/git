@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"os"
 	"sort"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
 	"hop.top/git/internal/repoid"
+	"hop.top/git/internal/services"
 )
 
 // addFromFlag holds the --from CLI flag value.
@@ -279,6 +281,10 @@ will skip, each with its reason (built-in default, hop.add.copyIgnoredExclude,
 			EnvStart:      envStart,
 			RefreshRoots:  func() { refreshRootsCache(fs, hub, hubPath) },
 		})
+		var interrupted *interruptedError
+		if errors.As(err, &interrupted) {
+			os.Exit(services.SignalExitCode(interrupted.Signal))
+		}
 		if err != nil {
 			// Check if it's a state error
 			if stateErr, ok := err.(*hop.StateError); ok {

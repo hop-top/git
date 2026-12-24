@@ -13,6 +13,7 @@ import (
 
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
+	"hop.top/git/internal/proc"
 )
 
 // Runner handles hook execution following the priority system
@@ -343,7 +344,7 @@ func (r *Runner) run(hookName string, worktreePath string, repoID string, branch
 	}
 	cmd.Stderr = os.Stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := proc.Run(cmd); err != nil {
 		if code, ok := hookExitCode(err); ok && navigationHandledFor(hookName, code) {
 			return RunResult{NavigationHandled: true}, nil
 		}
