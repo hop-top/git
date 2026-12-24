@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
 	"testing"
 	"time"
@@ -36,51 +37,44 @@ func TestInterruptible_CancelsAndReportsTheSignal(t *testing.T) {
 
 // A second signal ends the process while fn is still cleaning up; the first
 // one coming twice, as it does through git, does not. This test is run again
-// as the process to signal.
+// as the process to signal: its fn cleans up until a while after the second
+// signal has come.
 func TestInterruptible_SecondSignal(t *testing.T) {
 	if os.Getenv("INTERRUPTIBLE_CHILD") != "" {
+		seen := make(chan os.Signal, 2)
+		signal.Notify(seen, os.Interrupt)
 		services.Interruptible(func(ctx context.Context) {
 			fmt.Println("ready")
 			<-ctx.Done()
+			<-seen
 			fmt.Println("cleaning")
-			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-			fmt.Println("cleaned")
+			<-seen
+			time.Sleep(200 * time.Millisecond)
 		})
 		os.Exit(7)
 	}
-	run := func(second func(kill func(), finish func())) (code int, last string) {
+	for _, tc := range []struct {
+		name string
+		wait time.Duration
+		want int
+	}{
+		{"the same one again", 0, 7},
+		{"a second one", services.RepeatedSignal + 200*time.Millisecond, 130},
+	} {
 		c := exec.Command(os.Args[0], "-test.run=^TestInterruptible_SecondSignal$")
 		c.Env = append(os.Environ(), "INTERRUPTIBLE_CHILD=1")
-		in, err := c.StdinPipe()
-		assert.NoError(t, err)
 		out, err := c.StdoutPipe()
 		assert.NoError(t, err)
 		assert.NoError(t, c.Start())
-		defer func() { _ = c.Process.Kill() }()
-		kill := func() { assert.NoError(t, c.Process.Signal(syscall.SIGINT)) }
-		lines := bufio.NewScanner(out)
-		for lines.Scan() {
-			last = lines.Text()
-			switch last {
-			case "ready":
-				kill()
-			case "cleaning":
-				second(kill, func() { _, _ = in.Write([]byte("\n")) })
+		for lines := bufio.NewScanner(out); lines.Scan(); {
+			if lines.Text() == "cleaning" {
+				time.Sleep(tc.wait)
 			}
+			assert.NoError(t, c.Process.Signal(os.Interrupt))
 		}
 		var exit *exec.ExitError
-		assert.True(t, errors.As(c.Wait(), &exit))
-		return exit.ExitCode(), last
+		if assert.True(t, errors.As(c.Wait(), &exit), tc.name) {
+			assert.Equal(t, tc.want, exit.ExitCode(), tc.name)
+		}
 	}
-
-	code, last := run(func(kill, _ func()) {
-		time.Sleep(services.RepeatedSignal + 200*time.Millisecond)
-		kill()
-	})
-	assert.Equal(t, 130, code)
-	assert.Equal(t, "cleaning", last)
-
-	code, last = run(func(kill, finish func()) { kill(); finish() })
-	assert.Equal(t, 7, code)
-	assert.Equal(t, "cleaned", last)
 }
