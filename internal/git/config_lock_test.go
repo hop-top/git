@@ -338,7 +338,7 @@ func TestRenameBranch_ConfigLocked(t *testing.T) {
 			hub := initRepoWithRemote(t)
 			gitOut(t, hub, "branch", "feat", "origin/main")
 			g := New()
-			happened := func() int { return 0 }
+			var happened func() int
 			if early {
 				waits := releaseOnWait(t, hub)
 				happened = func() int { return *waits }
