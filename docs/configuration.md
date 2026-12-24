@@ -279,6 +279,8 @@ after `hop`, is [ignored with a warning](#configjson-is-not-read).
 | `hop.add.copyIgnored` | boolean | `true` | Make `git hop add` seed the new worktree with the git-ignored local files (`.env`, tool config, small caches) present in the worktree it forks from. Python virtual environments are never copied. `--copy-ignored` / `--no-copy-ignored` on the command line override this. |
 | `hop.add.copyIgnoredMaxSize` | size | `10m` | Per-entry ceiling for that copy. An ignored file or directory above it is skipped and reported. |
 | `hop.add.copyIgnoredExclude` | pattern, repeatable | `.tlc`, `.hop` built in | Ignored paths `git hop add` leaves out of that copy, on top of the built-in tool-state directories `.tlc` and `.hop`. Set it with `git config --add`, once per pattern. A leading `!` removes a pattern, built-in ones included. See [`hop.add.copyIgnoredExclude`](#hopaddcopyignoredexclude). |
+| `hop.add.cloneCargoTarget` | boolean | `false` | Make `git hop add` clone another worktree's Cargo `target/` copy-on-write into the new worktree, so compiled dependencies are reused. See [`hop.add.cloneCargoTarget`](#hopaddclonecargotarget). |
+| `hop.add.cloneCargoTargetSiblings` | boolean | `false` | Let that clone come from any sibling worktree, not only the one the new one was created from and the default branch's. See [What a source is trusted with](#what-a-source-is-trusted-with). |
 | `hop.add.fetch` | boolean | unset (auto) | Make `git hop add` run `git fetch origin` before resolving the start-point (`true`) or never (`false`). Unset, add fetches only when the start-point is an origin ref: `origin-default`, an explicit `origin/<branch>`, or `default-branch` when there is no local default branch. `--fetch` / `--no-fetch` on the command line override this. A failed fetch is fatal when requested (`true` or `--fetch`) and only a warning under the automatic default. In a hub with no `origin` remote a requested fetch is skipped with a hint. |
 | `hop.add.miseTrust` | string | `auto` | Optional; only applies when mise is on `PATH` and the new worktree has mise config. Trust that config after `git hop add`: `auto` (when the source worktree's is trusted and the config files match byte for byte), `always` (whenever it has mise config), `never`. `--mise-trust` / `--no-mise-trust` override it. See [`hop.add.miseTrust`](#hopaddmisetrust) |
 | `hop.gitflow.enabled` | boolean | `false` | Let `git hop add` / `git hop remove` run `git flow <type> start` / `git flow <type> finish` for branches whose prefix matches a git-flow-next type. Off, git-hop only detects the branch type (for the `GIT_HOP_BRANCH_*` hook variables) and runs no git-flow command. See [`hop.gitflow.enabled`](#hopgitflowenabled). |
@@ -394,6 +396,109 @@ this key or a marked ignore rule says so.
 
 `git hop add --dry-run` lists the entries it will copy and those it will
 skip, each with the reason. A normal run prints a count; `-V` names them.
+
+### `hop.add.cloneCargoTarget`
+
+A new worktree of a Rust project has no `target/`, so its first build
+compiles every dependency again. With this setting `git hop add` gives it a
+copy-on-write clone of the `target/` of another worktree of the same hub
+(APFS on macOS; a filesystem with reflinks, such as btrfs or XFS, on Linux):
+
+```bash
+git config --global hop.add.cloneCargoTarget true
+```
+
+The source is a worktree whose `Cargo.lock` is byte-identical and whose
+`target/` Cargo built: the worktree the new one was created from, else the
+default branch's. `git hop add` prints where the clone came from, or one
+line saying why there is none.
+
+#### What a source is trusted with
+
+Cargo runs what is in a `target/`: build scripts, procedural macros, the
+binaries themselves. A build in the new worktree therefore runs what was
+built in the source, whatever the new worktree's own code is. Take it only
+from code you would run.
+
+git-hop refuses what it can tell is not yours:
+
+- a worktree holding a fork's branch (`git hop <uri> --branch <branch>`);
+- a `target/` that is not git-ignored there, or holds any tracked file,
+  since a branch could have committed it;
+- by default, any worktree other than the one the new one was created from
+  (its commit must be in the new branch) and the default branch's.
+
+It cannot tell a local branch checked out from someone else's pull request
+(`git fetch origin pull/1/head:review`, `gh pr checkout`) from one of your
+own: nothing in the hub marks it. Such a worktree is a source when you
+create a branch from it, and with `hop.add.cloneCargoTargetSiblings`:
+
+```bash
+# Any sibling with a matching Cargo.lock, most recently built first
+git config hop.add.cloneCargoTargetSiblings true
+```
+
+Likewise, the `target/` of either default source, the worktree the new one
+is created from or the default branch's, holds whatever was last built
+there, including code checked out there earlier for review.
+
+#### When nothing is cloned
+
+`git hop add` says which of these it is:
+
+- the worktree has `Cargo.toml` but no `Cargo.lock`;
+- neither the worktree the new one was created from nor the default
+  branch's has a built `target/` for this `Cargo.lock` (others do);
+- no sibling worktree with the same `Cargo.lock` has a built `target/`;
+- the new worktree was not created from the source (an existing branch,
+  added from that worktree);
+- the source belongs to a fork;
+- `target/` holds tracked files in the source, is not git-ignored there, or
+  git cannot tell;
+- a symbolic link in the source's `target/` leads out of it;
+- the filesystem cannot clone files (nothing is ever copied instead), the
+  source is on another volume, or the new worktree is on another volume
+  than the repository's git directory;
+- a build is running in the source;
+- a build started in the source after the new worktree was checked out,
+  before or during the clone, which would make Cargo keep its output for
+  different sources;
+- the `rust-toolchain` file or `.cargo/config` that applies differs between
+  the two;
+- `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR` or `CARGO_BUILD_BUILD_DIR`
+  is set, or a Cargo config sets `build.target-dir` or `build.build-dir`;
+- a Cargo config cannot be read or parsed, or uses `include`, which is not
+  followed;
+- the new worktree already has a `target`.
+
+A failure while cloning (a full disk, say) is a warning, `could not clone
+target/`, and never fails `git hop add`.
+
+The clone is made under `git-hop-tmp/` in the repository's git directory,
+where git does not look, and renamed into place, so `target/` is never
+partial. An error or an interrupt (Ctrl-C, `SIGTERM`, a closed terminal)
+removes it; one left by a killed run is removed by the next `git hop add`
+that clones. Builds in the source wait while it is being cloned; several
+`git hop add` runs can clone from one source at once.
+
+#### Limits
+
+- Only a project with `Cargo.toml` and `Cargo.lock` at the worktree root is
+  covered.
+- Cargo decides what to rebuild from the files each build recorded. Where a
+  build script's output or a unit's dependency list names a file of the
+  source worktree (a script that finds the workspace through `OUT_DIR` and
+  prints `rerun-if-changed` for a file there), that unit is left out of the
+  clone and builds again; `git hop add` names it.
+- A build script that reads such a file without naming it anywhere cannot
+  be found: the new worktree keeps the output built from the source's file.
+  Run `cargo clean -p <package>` there to build that package again.
+- Code that compiled in a path below `target/` (a build script's
+  `OUT_DIR`) keeps the source worktree's path until it is rebuilt.
+- Cargo compares modification times. A tool that sets the new worktree's
+  sources back to older times after `git hop add` (a
+  `post-worktree-add` hook restoring commit times) can make Cargo keep the
+  source's output.
 
 ### `hop.add.fetch`
 
