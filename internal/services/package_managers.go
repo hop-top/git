@@ -138,24 +138,9 @@ func (pm *PackageManager) Install(targetDir string, worktreePath string) error {
 		}
 	}
 
-	// Special handling for pip - needs venv creation
+	// pip installs into a virtual environment of the worktree.
 	if pm.Name == "pip" {
-		// Create venv in target directory
-		venvCmd := exec.Command("python", "-m", "venv", targetDir)
-		venvCmd.Dir = worktreePath
-		if err := venvCmd.Run(); err != nil {
-			return fmt.Errorf("failed to create venv: %w", err)
-		}
-
-		// Install requirements
-		pipPath := filepath.Join(targetDir, "bin", "pip")
-		reqPath := filepath.Join(worktreePath, "requirements.txt")
-		installCmd := exec.Command(pipPath, "install", "-r", reqPath)
-		installCmd.Dir = worktreePath
-		if err := installCmd.Run(); err != nil {
-			return fmt.Errorf("failed to install pip deps: %w", err)
-		}
-		return nil
+		return pm.installPip(worktreePath)
 	}
 
 	// Special handling for Go - only run `go mod vendor` when vendor/

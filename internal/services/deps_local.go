@@ -39,6 +39,9 @@ const (
 	// project (ERR_PNPM_UNSAFE_MODULES_DIR), and already shares packages
 	// through its own content-addressable store.
 	LocalReasonPnpm LocalReason = "pnpm"
+	// LocalReasonVenv: the install is a Python virtual environment
+	// (venvConfigFile).
+	LocalReasonVenv LocalReason = "venv"
 )
 
 // pnpmModulesFile is the file pnpm writes into every node_modules it
@@ -52,6 +55,8 @@ func (r LocalReason) String() string {
 		return "it has links out of it (file:, link: or workspace dependencies)"
 	case LocalReasonPnpm:
 		return "pnpm installs into a directory of the worktree only"
+	case LocalReasonVenv:
+		return "a Python virtual environment holds absolute paths and its worktree's own project"
 	}
 	return string(r)
 }
@@ -65,6 +70,9 @@ var errOutwardLink = errors.New("outward link")
 func localReasonOf(fs afero.Fs, dir, worktree string) (LocalReason, error) {
 	if isPnpmInstall(fs, dir) {
 		return LocalReasonPnpm, nil
+	}
+	if isVenv(fs, dir) {
+		return LocalReasonVenv, nil
 	}
 	found, err := hasOutwardLink(fs, dir, worktree)
 	if err != nil {

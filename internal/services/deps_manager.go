@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/afero"
 	"hop.top/git/internal/config"
+	"hop.top/git/internal/output"
 )
 
 // DepsManager manages shared dependencies across worktrees
@@ -22,6 +23,7 @@ type DepsManager struct {
 	trash           *Trash
 	linkScope       []string // see SetLinkScope
 	linkScopeSet    bool
+	skipped         int // installs skipped for a missing Python, see EnsureDeps
 }
 
 // IssueType represents the type of dependency issue
@@ -228,6 +230,11 @@ func (m *DepsManager) ensurePMDeps(worktreePath, branch string, pm PackageManage
 
 	err = m.linkDeps(worktreePath, branch, *resolvedPM, hash, lockfilePath)
 	if errors.Is(err, ErrBinaryNotFound) {
+		if binary, ok := resolvedPM.missingBinary(); ok {
+			m.skipped++
+			output.Warn("skipped %s dependencies: %s not found in PATH", pm.Name, binary)
+			return nil
+		}
 		// Binary not available in this environment; skip silently.
 		// linkDeps has put back any link it took down.
 		return nil
@@ -384,9 +391,8 @@ func copyFile(fs afero.Fs, src, dst string, mode os.FileMode) error {
 //     write to ./<DepsDir> of cwd. For these, we run with cwd=worktreePath
 //     and then relocate worktreePath/<DepsDir> into the store, unless it
 //     has links out of it (localReasonOf).
-//  2. target-dir writers — pip: `python -m venv <targetDir>` populates
-//     the store's directory directly, so no worktree-local DepsDir is
-//     produced.
+//  2. target-dir writers: they populate the store's directory directly,
+//     so no worktree-local DepsDir is produced.
 //
 // After install, exactly one of the two must be populated:
 //   - worktreePath/<DepsDir> exists → keep it local or relocate it.
@@ -417,8 +423,19 @@ func (m *DepsManager) installDeps(depsKey, worktreePath string, pm PackageManage
 		return false, fmt.Errorf("failed to create target directory: %w", err)
 	}
 
+	worktreeDeps := filepath.Join(worktreePath, pm.DepsDir)
+	hadDeps, err := afero.Exists(m.fs, worktreeDeps)
+	if err != nil {
+		return false, fmt.Errorf("failed to check worktree deps dir: %w", err)
+	}
+
 	if err := pm.Install(targetDir, worktreePath); err != nil {
 		dropCreated()
+		// A half-made venv this install created would pass for one of
+		// the user's own, and never be installed into again.
+		if !hadDeps && isVenv(m.fs, worktreeDeps) {
+			_ = m.fs.RemoveAll(worktreeDeps)
+		}
 		return false, fmt.Errorf("failed to run install: %w", err)
 	}
 
@@ -426,7 +443,6 @@ func (m *DepsManager) installDeps(depsKey, worktreePath string, pm PackageManage
 	// guarantees this path held nothing but a local install before the
 	// install ran, so anything here now was produced by the install
 	// command (not a stale symlink/dir).
-	worktreeDeps := filepath.Join(worktreePath, pm.DepsDir)
 	if exists, err := afero.DirExists(m.fs, worktreeDeps); err != nil {
 		return false, fmt.Errorf("failed to check worktree deps dir: %w", err)
 	} else if exists {
@@ -454,7 +470,7 @@ func (m *DepsManager) installDeps(depsKey, worktreePath string, pm PackageManage
 		return false, nil
 	}
 
-	// Case 2: target-dir writer (pip). Verify the install actually put
+	// Case 2: target-dir writer. Verify the install actually put
 	// something into targetDir. An empty targetDir after install means the
 	// command silently produced nothing — surface the bug instead of
 	// caching the emptiness.
