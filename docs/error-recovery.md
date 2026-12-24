@@ -185,10 +185,24 @@ hint: another git command is writing the config, or one died; once none is, dele
 delete the file the hint names, and run the command again. git-hop does not
 delete it: it cannot tell a dead writer from a slow one.
 
-`git hop add` leaves no branch behind when it fails this way. `git hop move`
-renames nothing when the lock is there as it starts. `git hop remove` and
-`git hop merge` still delete the branch, and git keeps its `branch.<name>.*`
-settings in the config.
+What a failed command leaves:
+
+- `git hop add` of a new branch deletes the branch it made, since its
+  upstream could not be written. If another program checked that branch out
+  or moved it in the meantime, the branch is kept and the error says so, with
+  where it stands; set its upstream with `git branch --set-upstream-to`, or
+  delete it yourself. git may have written part of `branch.<name>.*`; the next
+  creation of the branch writes over it.
+- `git hop add --from` of an existing branch may leave it already moved
+  forward to the start-point. No commit is lost.
+- `git hop move` renames nothing when the lock is there as it starts.
+- `git hop remove` and `git hop merge` still delete the branch, and git keeps
+  its `branch.<name>.*` settings in the config. They wait for the lock once per
+  run, however many branches they delete.
+
+A git new enough to wait for the lock itself (`core.configLockTimeout`) does so
+with the new branch already made: a command killed during that moment can
+leave the branch without its upstream, as `git worktree add -b` does.
 
 ### Config Mismatches
 
