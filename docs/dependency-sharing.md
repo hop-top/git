@@ -489,10 +489,18 @@ the same repository. A broken hub of another one keeps nothing.
 
 | Reason names | What to do |
 |--------------|------------|
-| A hub that is gone | The command it names: `git hop prune`, or `git hop doctor --fix` for a hub `state.json` does not record |
+| A hub that is gone | If it was moved, move it back. If it was deleted, run the command named |
+| A hub with no `hop.json` | If the folder is no longer a hub, move out anything needed and remove it. Then move the hub back there if it was moved, or run the command named |
 | A hub that cannot be read | Repair its `hop.json` or make it readable |
 | `state.json` or the hopspace's `hop.json` cannot be read, so hubs cannot be listed | Repair the file it names; do not delete it |
 | A dependency folder that cannot be checked | Make it readable, or remove that worktree |
+
+The command named is `git hop prune`; `git hop prune --all` when the hub is
+registered under another repository ID, as a clone of the same org and repo
+from another host is, which plain `prune` run here does not cover; or
+`git hop doctor --fix` for a hub `state.json` does not record. A moved hub has
+to go back: its worktrees are recorded at the old place, so their links from
+the new one can be missed.
 
 Installs in the old layout can also be linked from hubs of other
 repositories, so those are searched for through every worktree git-hop knows.
