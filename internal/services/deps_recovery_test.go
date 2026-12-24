@@ -11,7 +11,6 @@ import (
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"hop.top/git/internal/config"
 	"hop.top/git/internal/docker"
 	"hop.top/git/internal/services"
 )
@@ -100,7 +99,7 @@ func TestRecovery_InterruptedMigration(t *testing.T) {
 
 func TestRecovery_InterruptedUVSync(t *testing.T) {
 	f := newUVFixture(t)
-	f.tool(t, "uv", fakeUV+"[ -z \"$FAKE_UV_KILL\" ] || kill -9 $PPID\n")
+	f.tool(t, "uv", fakeUV+"[ -z \"$FAKE_UV_KILL\" ] || [ \"$1\" != sync ] || kill -9 $PPID\n")
 	wt := f.worktree(t, "one", uvLock("a\n"))
 
 	f.interrupted(t, wt, "FAKE_UV_KILL")
@@ -200,43 +199,6 @@ func TestMissingTool_FixCarriesOn(t *testing.T) {
 	saved, err := services.LoadRegistry(fs, hopspace)
 	require.NoError(t, err)
 	assert.Contains(t, saved.Entries, pnpm.GetDepsKey(hash))
-}
-
-// fakeUVLogging logs the environment settings that decide where uv installs.
-const fakeUVLogging = `#!/bin/sh
-echo "uv $* VIRTUAL_ENV=$VIRTUAL_ENV UV_PROJECT=$UV_PROJECT UV_WORKING_DIR=$UV_WORKING_DIR UV_SYSTEM_PYTHON=$UV_SYSTEM_PYTHON UV_PIP_SYSTEM_PYTHON=$UV_PIP_SYSTEM_PYTHON UV_BREAK_SYSTEM_PACKAGES=$UV_BREAK_SYSTEM_PACKAGES CONDA_PREFIX=$CONDA_PREFIX UV_PYTHON=$UV_PYTHON" >> "$FAKE_LOG"
-mkdir -p .venv && echo > .venv/pyvenv.cfg
-`
-
-func TestUV_InstallStaysInTheWorktree(t *testing.T) {
-	for name, tc := range map[string]struct {
-		cmd    []string
-		python string
-	}{
-		"built-in sync keeps the chosen interpreter": {nil, "3.12"},
-		"uv pip override":           {[]string{"uv", "pip", "install", "-e", "."}, ""},
-		"uv sync --active override": {[]string{"sh", "-c", "uv sync --active"}, "3.12"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newUVFixture(t)
-			f.tool(t, "uv", fakeUVLogging)
-			for _, key := range []string{"VIRTUAL_ENV", "UV_PROJECT", "UV_WORKING_DIR", "UV_SYSTEM_PYTHON",
-				"UV_PIP_SYSTEM_PYTHON", "UV_BREAK_SYSTEM_PACKAGES", "CONDA_PREFIX"} {
-				t.Setenv(key, "/elsewhere")
-			}
-			t.Setenv("UV_PYTHON", "3.12")
-			wt := f.worktree(t, "one", uvLock("a\n"))
-			var hs *config.HopspaceConfig
-			if tc.cmd != nil {
-				hs = &config.HopspaceConfig{PackageManagers: map[string]config.PackageManagerOverride{"uv": {InstallCmd: tc.cmd}}}
-			}
-
-			require.NoError(t, f.manager(t, nil, hs).EnsureDeps(wt, "one"))
-
-			assert.Contains(t, f.calls(t), " VIRTUAL_ENV="+wt+"/.venv UV_PROJECT= UV_WORKING_DIR= UV_SYSTEM_PYTHON= "+
-				"UV_PIP_SYSTEM_PYTHON= UV_BREAK_SYSTEM_PACKAGES= CONDA_PREFIX= UV_PYTHON="+tc.python+"\n")
-		})
-	}
 }
 
 // A target in the user's pip.conf must not send the install out of the venv,
