@@ -81,6 +81,9 @@ func (r *RealRunner) RunInDir(dir string, cmd string, args ...string) (string, e
 	}
 	c.Env = os.Environ()
 	c.Env = append(c.Env, "GIT_TERMINAL_PROMPT=0")
+	if cmd == "git" && len(args) > 0 && readsStderr(args[0]) {
+		c.Env = append(c.Env, "LC_ALL=C")
+	}
 
 	var stdout, stderr bytes.Buffer
 	c.Stdout = &stdout
@@ -91,6 +94,13 @@ func (r *RealRunner) RunInDir(dir string, cmd string, args ...string) (string, e
 		return stdout.String(), fmt.Errorf("git command failed: %s %v: %s (stderr: %s)", cmd, args, err, stderr.String())
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// readsStderr reports whether git-hop reads what the git subcommand says on
+// failure (see WriteConfig), which must then not be translated. None of them
+// checks out, so no checkout hook inherits the locale.
+func readsStderr(subcommand string) bool {
+	return subcommand == "branch" || subcommand == "config" || subcommand == "update-ref"
 }
 
 // Option configures a Git wrapper. Used by New for opt-in customization

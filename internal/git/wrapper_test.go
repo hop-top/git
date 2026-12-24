@@ -22,8 +22,10 @@ func TestCreateWorktree_LinkExistingBranch(t *testing.T) {
 	// Success case - existing branch links successfully
 	err := g.CreateWorktree("/hub", "existing-branch", "/path/to/worktree", "", false, "")
 	assert.NoError(t, err)
-	assert.Equal(t, 2, runner.callCount, "Should look for a remote branch, then link")
-	assert.Contains(t, runner.lastCommand, "worktree add /path/to/worktree existing-branch")
+	assert.Equal(t, []string{
+		"/hub:git remote",
+		"/hub:git worktree add /path/to/worktree existing-branch",
+	}, runner.commands)
 }
 
 // TestCreateWorktree_CreateNewBranch tests creating a new branch when linking fails
@@ -41,8 +43,16 @@ func TestCreateWorktree_CreateNewBranch(t *testing.T) {
 
 	err := g.CreateWorktree("/hub", "new-branch", "/path/to/worktree", "HEAD", false, "")
 	assert.NoError(t, err)
-	assert.Contains(t, runner.commands, "/hub:git branch new-branch HEAD")
-	assert.Contains(t, runner.lastCommand, "worktree add /path/to/worktree new-branch")
+	assert.Equal(t, []string{
+		"/hub:git remote",
+		"/hub:git worktree add /path/to/worktree new-branch",
+		"/hub:git rev-parse --verify refs/heads/new-branch",
+		"/hub:git rev-parse --git-common-dir",
+		"/hub:git for-each-ref --format=%(refname) refs/heads/new-branch",
+		"/hub:git rev-parse --verify --quiet HEAD^{commit}",
+		"/hub:git branch new-branch HEAD",
+		"/hub:git worktree add /path/to/worktree new-branch",
+	}, runner.commands)
 }
 
 // TestCreateWorktree_CreateNewBranchFromBase tests creating with custom base
@@ -60,8 +70,16 @@ func TestCreateWorktree_CreateNewBranchFromBase(t *testing.T) {
 
 	err := g.CreateWorktree("/hub", "feature-branch", "/path/to/worktree", "develop", false, "")
 	assert.NoError(t, err)
-	assert.Contains(t, runner.commands, "/hub:git branch feature-branch develop")
-	assert.Contains(t, runner.lastCommand, "worktree add /path/to/worktree feature-branch")
+	assert.Equal(t, []string{
+		"/hub:git remote",
+		"/hub:git worktree add /path/to/worktree feature-branch",
+		"/hub:git rev-parse --verify refs/heads/feature-branch",
+		"/hub:git rev-parse --git-common-dir",
+		"/hub:git for-each-ref --format=%(refname) refs/heads/feature-branch",
+		"/hub:git rev-parse --verify --quiet develop^{commit}",
+		"/hub:git branch feature-branch develop",
+		"/hub:git worktree add /path/to/worktree feature-branch",
+	}, runner.commands)
 }
 
 // TestCreateWorktree_ForceCreate tests forcing branch creation
@@ -77,6 +95,8 @@ func TestCreateWorktree_ForceCreate(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, []string{
 		"/hub:git rev-parse --git-common-dir",
+		"/hub:git for-each-ref --format=%(refname) refs/heads/forced-branch",
+		"/hub:git rev-parse --verify --quiet HEAD^{commit}",
 		"/hub:git branch forced-branch HEAD",
 		"/hub:git worktree add /path/to/worktree forced-branch",
 	}, runner.commands)
@@ -92,8 +112,13 @@ func TestCreateWorktree_ForceCreateWithoutBase(t *testing.T) {
 
 	err := g.CreateWorktree("/hub", "forced-branch", "/path/to/worktree", "", true, "")
 	assert.NoError(t, err)
-	assert.Contains(t, runner.commands, "/hub:git branch forced-branch HEAD")
-	assert.Equal(t, "/hub:git worktree add /path/to/worktree forced-branch", runner.lastCommand)
+	assert.Equal(t, []string{
+		"/hub:git rev-parse --git-common-dir",
+		"/hub:git for-each-ref --format=%(refname) refs/heads/forced-branch",
+		"/hub:git rev-parse --verify --quiet HEAD^{commit}",
+		"/hub:git branch forced-branch HEAD",
+		"/hub:git worktree add /path/to/worktree forced-branch",
+	}, runner.commands)
 }
 
 // TestCreateWorktree_BothCallsFail tests when both link and create fail
@@ -113,7 +138,17 @@ func TestCreateWorktree_BothCallsFail(t *testing.T) {
 	err := g.CreateWorktree("/hub", "bad-branch", "/path/to/worktree", "HEAD", false, "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "permission denied")
-	assert.Equal(t, "/hub:git worktree add -b bad-branch /path/to/worktree HEAD", runner.lastCommand)
+	assert.Equal(t, []string{
+		"/hub:git remote",
+		"/hub:git worktree add /path/to/worktree bad-branch",
+		"/hub:git rev-parse --verify refs/heads/bad-branch",
+		"/hub:git rev-parse --git-common-dir",
+		"/hub:git for-each-ref --format=%(refname) refs/heads/bad-branch",
+		"/hub:git rev-parse --verify --quiet HEAD^{commit}",
+		"/hub:git branch bad-branch HEAD",
+		"/hub:git for-each-ref --format=%(refname) refs/heads/bad-branch",
+		"/hub:git worktree add -b bad-branch /path/to/worktree HEAD",
+	}, runner.commands)
 }
 
 // TestCreateWorktree_BranchExistsButCheckedOut tests when branch exists but is already checked out
@@ -132,7 +167,11 @@ func TestCreateWorktree_BranchExistsButCheckedOut(t *testing.T) {
 	err := g.CreateWorktree("/hub", "my-branch", "/path/to/worktree", "HEAD", false, "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "already checked out")
-	assert.Equal(t, 3, runner.callCount, "Should look for a remote branch, link and rev-parse, but create nothing since the branch exists")
+	assert.Equal(t, []string{
+		"/hub:git remote",
+		"/hub:git worktree add /path/to/worktree my-branch",
+		"/hub:git rev-parse --verify refs/heads/my-branch",
+	}, runner.commands)
 }
 
 // TestCreateWorktree_ForceCreateFails tests when forced creation fails
@@ -149,8 +188,15 @@ func TestCreateWorktree_ForceCreateFails(t *testing.T) {
 	err := g.CreateWorktree("/hub", "fail-branch", "/path/to/worktree", "HEAD", true, "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "disk full")
-	assert.Equal(t, "/hub:git worktree add -b fail-branch /path/to/worktree HEAD", runner.lastCommand,
-		"git worktree add reports what git branch refused")
+	// git worktree add reports what git branch refused.
+	assert.Equal(t, []string{
+		"/hub:git rev-parse --git-common-dir",
+		"/hub:git for-each-ref --format=%(refname) refs/heads/fail-branch",
+		"/hub:git rev-parse --verify --quiet HEAD^{commit}",
+		"/hub:git branch fail-branch HEAD",
+		"/hub:git for-each-ref --format=%(refname) refs/heads/fail-branch",
+		"/hub:git worktree add -b fail-branch /path/to/worktree HEAD",
+	}, runner.commands)
 }
 
 // TestCreateWorktree_EmptyParameters tests with empty/invalid parameters
@@ -184,8 +230,16 @@ func TestCreateWorktree_SetsUpstreamTracking(t *testing.T) {
 	assert.NoError(t, err)
 	// --track is a boolean flag; the upstream is the start-point. When
 	// trackBranch is set, it supersedes base and is the only one.
-	assert.Contains(t, runner.commands, "/hub:git branch --track main origin/main")
-	assert.Equal(t, "/hub:git worktree add /path/to/worktree main", runner.lastCommand)
+	assert.Equal(t, []string{
+		"/hub:git remote",
+		"/hub:git worktree add /path/to/worktree main",
+		"/hub:git rev-parse --verify refs/heads/main",
+		"/hub:git rev-parse --git-common-dir",
+		"/hub:git for-each-ref --format=%(refname) refs/heads/main",
+		"/hub:git rev-parse --verify --quiet origin/main^{commit}",
+		"/hub:git branch --track main origin/main",
+		"/hub:git worktree add /path/to/worktree main",
+	}, runner.commands)
 }
 
 // TestCreateWorktree_NoTrackingWhenEmpty tests that --track is omitted when trackBranch is empty
@@ -203,9 +257,16 @@ func TestCreateWorktree_NoTrackingWhenEmpty(t *testing.T) {
 
 	err := g.CreateWorktree("/hub", "feature", "/path/to/worktree", "develop", false, "")
 	assert.NoError(t, err)
-	// Verify the create command does NOT include --track flag
-	assert.Contains(t, runner.commands, "/hub:git branch feature develop")
-	assert.NotContains(t, strings.Join(runner.commands, "\n"), "--track")
+	assert.Equal(t, []string{
+		"/hub:git remote",
+		"/hub:git worktree add /path/to/worktree feature",
+		"/hub:git rev-parse --verify refs/heads/feature",
+		"/hub:git rev-parse --git-common-dir",
+		"/hub:git for-each-ref --format=%(refname) refs/heads/feature",
+		"/hub:git rev-parse --verify --quiet develop^{commit}",
+		"/hub:git branch feature develop",
+		"/hub:git worktree add /path/to/worktree feature",
+	}, runner.commands)
 }
 
 // TestDeleteLocalBranch tests force-deleting a local branch
@@ -351,8 +412,10 @@ func TestWorktreeAdd(t *testing.T) {
 
 	err := g.WorktreeAdd("/hopspace", "feat", "/hopspace/feat")
 	assert.NoError(t, err)
-	assert.Contains(t, runner.lastCommand, "worktree add /hopspace/feat feat")
-	assert.Equal(t, 2, runner.callCount, "Should look for a remote branch, then add")
+	assert.Equal(t, []string{
+		"/hopspace:git remote",
+		"/hopspace:git worktree add /hopspace/feat feat",
+	}, runner.commands)
 }
 
 // TestWorktreeAdd_Error propagates git failures

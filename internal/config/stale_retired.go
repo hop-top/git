@@ -126,6 +126,9 @@ func HubScope(hubPath string) (ConfigScope, bool) {
 			env = append(env, kv)
 		}
 	}
+	// A refused write is read from git's words (git.WriteConfig), which
+	// must not be translated. Last, so it wins over the caller's.
+	env = append(env, "LC_ALL=C")
 	gc := &GitConfig{RunCmd: func(args ...string) (string, error) {
 		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 		cmd.Env = env
