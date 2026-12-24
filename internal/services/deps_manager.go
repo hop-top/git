@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 
 	"github.com/spf13/afero"
 	"hop.top/git/internal/config"
@@ -23,7 +24,8 @@ type DepsManager struct {
 	trash           *Trash
 	linkScope       []string // see SetLinkScope
 	linkScopeSet    bool
-	skipped         int // Python installs skipped with a warning
+	skipped         int     // installs not run: see SetUpWorktree
+	unfixed         []Issue // see Unfixed
 }
 
 // IssueType represents the type of dependency issue
@@ -50,6 +52,12 @@ const (
 	// IssueNeedsLocal marks a link to a store install that must not be
 	// shared (LocalReason), made before such installs were kept local.
 	IssueNeedsLocal IssueType = "needs_local"
+	// IssueMissingTool: nothing is installed and the program that would
+	// install it is not in PATH.
+	IssueMissingTool IssueType = "missing_tool"
+	// IssueSupersededLink: a link to a store install left by a manager
+	// another now supersedes (dropSuperseded).
+	IssueSupersededLink IssueType = "superseded_link"
 )
 
 // Severity classifies how much attention an Issue deserves.
@@ -75,7 +83,7 @@ const (
 // refreshes them in place. And single links to the current install: the
 // next install converts them to the per-entry layout.
 func (t IssueType) Severity() Severity {
-	if t == IssueStaleSymlink || t == IssueOldLayout || t == IssueStaleLocal || t == IssueSingleLink {
+	if t == IssueStaleSymlink || t == IssueOldLayout || t == IssueStaleLocal || t == IssueSingleLink || t == IssueMissingTool {
 		return SeverityWarning
 	}
 	return SeverityError
@@ -97,6 +105,10 @@ type Issue struct {
 	LocalReason LocalReason
 	// Missing are the entries an IssueEntryLinks has no link for.
 	Missing []string
+	// Tool is the program an IssueMissingTool is missing.
+	Tool string
+	// Unfinished marks an IssueStaleLocal whose install was interrupted.
+	Unfinished bool
 }
 
 // NewDepsManager creates a new dependency manager
@@ -435,12 +447,20 @@ func (m *DepsManager) installDeps(depsKey, worktreePath string, pm PackageManage
 		return false, fmt.Errorf("failed to check worktree deps dir: %w", err)
 	}
 
+	if err := m.beginInstall(worktreeDeps); err != nil {
+		return false, fmt.Errorf("failed to record the install: %w", err)
+	}
+
 	if err := pm.Install(targetDir, worktreePath); err != nil {
 		dropCreated()
 		// A half-made venv this install created would pass for one of
 		// the user's own, and never be installed into again.
 		if !hadDeps && isVenv(m.fs, worktreeDeps) {
 			_ = m.fs.RemoveAll(worktreeDeps)
+		}
+		// An unfinished environment still there stays recorded.
+		if !isVenv(m.fs, worktreeDeps) {
+			m.endInstall(worktreeDeps)
 		}
 		return false, fmt.Errorf("failed to run install: %w", err)
 	}
@@ -462,8 +482,10 @@ func (m *DepsManager) installDeps(depsKey, worktreePath string, pm PackageManage
 			if err := writeLocalMarker(m.fs, worktreeDeps, hash); err != nil {
 				return false, fmt.Errorf("failed to mark local install %s: %w", worktreeDeps, err)
 			}
+			m.endInstall(worktreeDeps)
 			return true, nil
 		}
+		m.endInstall(worktreeDeps)
 		// A local install refreshed in place may now be shareable; its
 		// marker must not travel into the store.
 		if err := m.fs.Remove(filepath.Join(worktreeDeps, LocalInstallMarker)); err != nil && !os.IsNotExist(err) {
@@ -475,6 +497,8 @@ func (m *DepsManager) installDeps(depsKey, worktreePath string, pm PackageManage
 		}
 		return false, nil
 	}
+
+	m.endInstall(worktreeDeps)
 
 	// Case 2: target-dir writer. Verify the install actually put
 	// something into targetDir. An empty targetDir after install means the
@@ -548,12 +572,18 @@ func (m *DepsManager) Audit(worktrees map[string]string) ([]Issue, error) {
 
 	// Scan each worktree for issues
 	for branch, worktreePath := range worktrees {
-		detectedPMs, err := DetectPackageManagers(m.fs, worktreePath, m.PackageManagers)
+		all, err := detectAllPackageManagers(m.fs, worktreePath, m.PackageManagers)
 		if err != nil {
 			continue
 		}
-		for _, pm := range detectedPMs {
+		active := dropSuperseded(slices.Clone(all))
+		for _, pm := range active {
 			if issue, ok := m.auditDeps(branch, worktreePath, pm); ok {
+				issues = append(issues, issue)
+			}
+		}
+		for _, pm := range all {
+			if issue, ok := m.auditSuperseded(branch, worktreePath, pm, active); ok {
 				issues = append(issues, issue)
 			}
 		}
@@ -563,6 +593,7 @@ func (m *DepsManager) Audit(worktrees map[string]string) ([]Issue, error) {
 
 // Fix repairs dependency issues
 func (m *DepsManager) Fix(issues []Issue, force bool) error {
+	m.unfixed = nil
 	for _, issue := range issues {
 		// Defence in depth: Audit already filters these out, but Fix is
 		// exported and may be handed an issue list assembled elsewhere or
@@ -574,6 +605,11 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 		}
 
 		switch issue.Type {
+		case IssueSupersededLink:
+			if err := m.removeStoreLayout(issue.WorktreePath, issue.PM); err != nil {
+				return err
+			}
+			continue
 		case IssueLocalFolder, IssueBrokenSymlink, IssueStaleSymlink, IssueOldLayout, IssueMissingDeps, IssueDamagedInstall, IssueStaleLocal, IssueNeedsLocal, IssueEntryLinks, IssueSingleLink:
 		default:
 			continue
@@ -582,7 +618,14 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 		// only to replace it, putting the link back if the install fails.
 		lockfilePath, _ := issue.PM.FindLockfile(m.fs, issue.WorktreePath)
 		resolvedPM := ResolveInstallCmd(issue.PM, m.HopspaceConfig, issue.Branch)
-		if err := m.linkDeps(issue.WorktreePath, issue.Branch, *resolvedPM, issue.ExpectedHash, lockfilePath); err != nil {
+		err := m.linkDeps(issue.WorktreePath, issue.Branch, *resolvedPM, issue.ExpectedHash, lockfilePath)
+		// A missing program stops this repair only.
+		if errors.Is(err, ErrBinaryNotFound) {
+			output.Warn("%s: %s not repaired: %v", issue.Branch, issue.PM.DepsDir, err)
+			m.unfixed = append(m.unfixed, issue)
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -594,6 +637,10 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 
 	return nil
 }
+
+// Unfixed returns the issues the last Fix could not repair for want of a
+// program.
+func (m *DepsManager) Unfixed() []Issue { return m.unfixed }
 
 // GarbageCollect removes orphaned dependencies.
 // worktrees is a map of branchName → worktreePath.

@@ -42,7 +42,7 @@ func (m *DepsManager) userEnvironment(depsDir string, pm PackageManager) bool {
 		legacy := legacyDepsStorePath(m.RepoPath)
 		return !pointsInto(target, DepsStorePath(m.RepoPath)) && (legacy == "" || !pointsInto(target, legacy))
 	}
-	if _, marked := readLocalMarker(m.fs, depsDir); marked {
+	if _, marked := readLocalMarker(m.fs, depsDir); marked || m.pending(depsDir) {
 		return false
 	}
 	_, linked := m.entryLinksInstall(depsDir, pm)
@@ -54,29 +54,88 @@ func (m *DepsManager) userEnvironment(depsDir string, pm PackageManager) bool {
 var pythonCommands = []string{"python3", "python"}
 
 // installPip makes the virtual environment at pm.DepsDir of worktreePath,
-// if it is not there yet, and runs pm's install command inside it, so
-// nothing is installed into the user's global or active environment.
+// if it is not there with its pip, and runs pm's install command inside it,
+// so nothing is installed into the user's global or active environment.
 func (pm *PackageManager) installPip(worktreePath string) error {
 	venv := filepath.Join(worktreePath, pm.DepsDir)
-	if !isVenv(afero.NewOsFs(), venv) {
-		i := slices.IndexFunc(pythonCommands, func(name string) bool {
-			_, err := exec.LookPath(name)
-			return err == nil
-		})
-		if i < 0 {
-			return fmt.Errorf("%w: %s", ErrBinaryNotFound, pythonCommands[0])
-		}
-		create := exec.Command(pythonCommands[i], "-m", "venv", venv)
-		create.Dir = worktreePath
-		if out, err := create.CombinedOutput(); err != nil {
-			return fmt.Errorf("failed to create venv: %w: %s", err, strings.TrimSpace(string(out)))
+	fs := afero.NewOsFs()
+	// One without pip is a creation that was interrupted.
+	if _, err := exec.LookPath(filepath.Join(venvBin(venv), "pip")); err != nil || !isVenv(fs, venv) {
+		if err := createVenv(worktreePath, venv); err != nil {
+			return err
 		}
 	}
+	if err := writePipConfig(fs, venv); err != nil {
+		return fmt.Errorf("failed to configure pip in %s: %w", venv, err)
+	}
+	return pm.runInVenv(worktreePath, venv)
+}
 
-	bin := filepath.Join(venv, "bin")
-	if runtime.GOOS == "windows" {
-		bin = filepath.Join(venv, "Scripts")
+// createVenv makes a virtual environment with the first of pythonCommands
+// that can: the Microsoft Store's python3 is in PATH but cannot.
+func createVenv(worktreePath, venv string) error {
+	var failure error
+	for _, python := range pythonCommands {
+		if _, err := exec.LookPath(python); err != nil {
+			continue
+		}
+		create := exec.Command(python, "-m", "venv", venv)
+		create.Dir = worktreePath
+		out, err := create.CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		if failure == nil {
+			failure = fmt.Errorf("failed to create venv: %w: %s", err, lastLine(out))
+		}
 	}
+	if failure == nil {
+		return fmt.Errorf("%w: %s", ErrBinaryNotFound, pythonCommands[0])
+	}
+	return failure
+}
+
+// pipConfig undoes, for the venv it is in, settings of the user's pip
+// configuration that install elsewhere. pip reads it after the user's and
+// the global file, and an empty value unsets theirs; the rest of those
+// files, such as the package index, still applies.
+const pipConfig = `[global]
+target =
+prefix =
+root =
+user = false
+
+[install]
+target =
+prefix =
+root =
+user = false
+`
+
+// writePipConfig writes pipConfig into venv, unless it has one already.
+func writePipConfig(fs afero.Fs, venv string) error {
+	name := "pip.conf"
+	if runtime.GOOS == "windows" {
+		name = "pip.ini"
+	}
+	path := filepath.Join(venv, name)
+	if ok, err := afero.Exists(fs, path); err != nil || ok {
+		return err
+	}
+	return afero.WriteFile(fs, path, []byte(pipConfig), 0o644)
+}
+
+func venvBin(venv string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(venv, "Scripts")
+	}
+	return filepath.Join(venv, "bin")
+}
+
+// runInVenv runs pm's install command in worktreePath with the virtual
+// environment at venv activated.
+func (pm *PackageManager) runInVenv(worktreePath, venv string) error {
+	bin := venvBin(venv)
 	name := pm.InstallCmd[0]
 	// exec resolves a bare name in git-hop's own PATH, not the command's.
 	if name == filepath.Base(name) {
@@ -86,25 +145,39 @@ func (pm *PackageManager) installPip(worktreePath string) error {
 	}
 	install := exec.Command(name, pm.InstallCmd[1:]...)
 	install.Dir = worktreePath
-	install.Env = venvEnv(os.Environ(), venv, bin)
+	// PWD as exec sets it when Env is left nil.
+	install.Env = append(venvEnv(os.Environ(), venv, pm.InstallCmd), "PWD="+worktreePath)
 	if out, err := install.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to install pip deps: %w: %s", err, lastLine(out))
+		return fmt.Errorf("failed to install %s deps: %w: %s", pm.Name, err, lastLine(out))
 	}
 	return nil
 }
 
-// venvEnv is env with the virtual environment at venv activated. Settings
-// that would send an install elsewhere are dropped, and a pip from outside
-// a virtual environment refuses to run.
-func venvEnv(env []string, venv, bin string) []string {
-	dropped := []string{"VIRTUAL_ENV", "PYTHONHOME", "PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_USER", "PIP_PYTHON", "PIP_REQUIRE_VIRTUALENV", "PATH"}
+// redirecting are the settings that send pip or uv to another environment
+// or project.
+var redirecting = []string{
+	"VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME", "PATH",
+	"PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_USER", "PIP_PYTHON", "PIP_REQUIRE_VIRTUALENV",
+	"UV_PROJECT", "UV_WORKING_DIR", "UV_WORKING_DIRECTORY", "UV_NO_PROJECT",
+	"UV_SYSTEM_PYTHON", "UV_PIP_SYSTEM_PYTHON", "UV_BREAK_SYSTEM_PACKAGES",
+}
+
+// venvEnv is env with the virtual environment at venv activated for cmd.
+// The redirecting settings are dropped, and a pip from outside a virtual
+// environment refuses to run. UV_PYTHON picks the interpreter `uv sync`
+// builds the environment with, but is the install target of `uv pip`.
+func venvEnv(env []string, venv string, cmd []string) []string {
+	dropped := redirecting
+	if strings.Contains(strings.Join(cmd, " "), "pip ") {
+		dropped = append(slices.Clone(dropped), "UV_PYTHON")
+	}
 	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		key, _, _ := strings.Cut(kv, "=")
 		return slices.Contains(dropped, strings.ToUpper(key))
 	})
 	return append(out,
 		"VIRTUAL_ENV="+venv,
-		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"PATH="+venvBin(venv)+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"PIP_REQUIRE_VIRTUALENV=1",
 	)
 }
@@ -114,6 +187,26 @@ func venvEnv(env []string, venv, bin string) []string {
 func lastLine(out []byte) string {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	return lines[len(lines)-1]
+}
+
+// missingTool names the program an install for worktreePath needs that is
+// not in PATH.
+func (pm *PackageManager) missingTool(worktreePath string) (string, bool) {
+	found := func(name string) bool {
+		_, err := exec.LookPath(name)
+		return err == nil
+	}
+	if pm.Name == "pip" {
+		if isVenv(afero.NewOsFs(), filepath.Join(worktreePath, pm.DepsDir)) || slices.ContainsFunc(pythonCommands, found) {
+			return "", false
+		}
+		return pythonCommands[0], true
+	}
+	// A path is relative to the worktree; only a bare name is looked up.
+	if len(pm.InstallCmd) == 0 || pm.InstallCmd[0] != filepath.Base(pm.InstallCmd[0]) || found(pm.InstallCmd[0]) {
+		return "", false
+	}
+	return pm.InstallCmd[0], true
 }
 
 // missingBinary names the program a Python manager needs when it is not in

@@ -55,6 +55,14 @@ func (m *DepsManager) auditDeps(branch, worktreePath string, pm PackageManager) 
 				return Issue{}, false
 			}
 			issue.Type = IssueMissingDeps
+			if tool, missing := ResolveInstallCmd(pm, m.HopspaceConfig, branch).missingTool(worktreePath); missing {
+				issue.Type, issue.Tool = IssueMissingTool, tool
+			}
+			return issue, true
+		}
+		// An interrupted install of a Python environment: see pending.
+		if (isVenv(m.fs, symlinkPath) || pm.Name == "pip" || pm.Name == "uv") && m.pending(symlinkPath) {
+			issue.Type, issue.Unfinished = IssueStaleLocal, true
 			return issue, true
 		}
 		if _, marked := readLocalMarker(m.fs, symlinkPath); !marked {
@@ -145,4 +153,47 @@ func (m *DepsManager) storeLocalReason(depsPath string) (LocalReason, error) {
 		return "", nil
 	}
 	return localReasonOf(m.fs, depsPath, "")
+}
+
+// auditSuperseded reports the links into the store that pm, superseded by
+// one of active, left in the worktree. Anything else at its DepsDir is not
+// git-hop's concern any more.
+func (m *DepsManager) auditSuperseded(branch, worktreePath string, pm PackageManager, active []PackageManager) (Issue, bool) {
+	if slices.ContainsFunc(active, func(a PackageManager) bool { return a.Name == pm.Name || a.DepsDir == pm.DepsDir }) {
+		return Issue{}, false
+	}
+	depsDir := filepath.Join(worktreePath, pm.DepsDir)
+	target, isLink := readSymlink(m.fs, depsDir)
+	if isLink {
+		if !isBelow(target, DepsStorePath(m.RepoPath)) {
+			return Issue{}, false
+		}
+	} else {
+		install, linked := m.entryLinksInstall(depsDir, pm)
+		if !linked {
+			return Issue{}, false
+		}
+		target = install
+	}
+	return Issue{
+		Type: IssueSupersededLink, WorktreePath: worktreePath, Branch: branch,
+		PM: pm, SymlinkTarget: target,
+	}, true
+}
+
+// removeStoreLayout removes what git-hop put at pm's DepsDir to share a
+// store install: the link, or the links entry by entry and the directory
+// once empty. Anything else in it is the worktree's and stays.
+func (m *DepsManager) removeStoreLayout(worktreePath string, pm PackageManager) error {
+	depsDir := filepath.Join(worktreePath, pm.DepsDir)
+	if _, ok := readSymlink(m.fs, depsDir); ok {
+		return m.fs.Remove(depsDir)
+	}
+	if err := m.clearEntryLinks(depsDir); err != nil {
+		return err
+	}
+	if empty, err := afero.IsEmpty(m.fs, depsDir); err != nil || !empty {
+		return err
+	}
+	return m.fs.Remove(depsDir)
 }

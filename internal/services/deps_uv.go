@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"hop.top/git/internal/state"
 )
 
 // uvProjectEnvironment is uv's setting for where the project environment
@@ -24,13 +26,27 @@ func uvManager() PackageManager {
 		DepsDir:     ".venv",
 		InstallCmd:  []string{"uv", "sync", "--frozen"},
 	}
-	if env := os.Getenv(uvProjectEnvironment); env != "" {
-		if dir := filepath.Clean(env); filepath.IsLocal(dir) && dir != "." {
-			pm.DepsDir = dir
-		} else {
-			pm.skipReason = uvProjectEnvironment + " is not a directory inside the worktree"
-		}
+	pm.projectEnv = os.Getenv(uvProjectEnvironment)
+	return pm
+}
+
+// forWorktree returns pm as it applies to worktreePath: with
+// UV_PROJECT_ENVIRONMENT, relative or absolute, as its DepsDir if that
+// resolves to a directory inside the worktree, links followed.
+func (pm PackageManager) forWorktree(worktreePath string) PackageManager {
+	if pm.projectEnv == "" {
+		return pm
 	}
+	dir := pm.projectEnv
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(worktreePath, dir)
+	}
+	rel, err := filepath.Rel(state.ResolvePath(worktreePath), state.ResolvePath(dir))
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		pm.skipReason = uvProjectEnvironment + " is not a directory inside the worktree"
+		return pm
+	}
+	pm.DepsDir = rel
 	return pm
 }
 
