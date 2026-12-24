@@ -33,7 +33,7 @@ func (s ConfigScope) WorktreeConfigAtFormatV0() (bool, error) {
 // SetRepositoryFormatVersion1 sets core.repositoryformatversion to 1 in
 // the scope.
 func (s ConfigScope) SetRepositoryFormatVersion1() error {
-	if _, err := s.gc.RunCmd("config", s.flag, KeyRepositoryFormatVersion, "1"); err != nil {
+	if err := s.write("config", s.flag, KeyRepositoryFormatVersion, "1"); err != nil {
 		return fmt.Errorf("set %s: %w", KeyRepositoryFormatVersion, err)
 	}
 	return nil

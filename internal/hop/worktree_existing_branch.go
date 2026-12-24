@@ -92,7 +92,11 @@ func (m *WorktreeManager) reconcileExistingBranch(dir, branch, startPoint string
 	if err != nil || !e.Exists {
 		return e.Exists, err
 	}
-	if _, err := m.git.RunInDir(dir, "git", "branch", "-f", branch, startPoint); err != nil {
+	err = git.WriteConfig(m.git, dir, func() error {
+		_, err := m.git.RunInDir(dir, "git", "branch", "-f", branch, startPoint)
+		return err
+	})
+	if err != nil {
 		return true, fmt.Errorf("failed to move branch '%s' to '%s': %w", branch, startPoint, err)
 	}
 	return true, nil
