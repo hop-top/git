@@ -489,18 +489,37 @@ the same repository. A broken hub of another one keeps nothing.
 
 | Reason names | What to do |
 |--------------|------------|
-| A hub that is gone | If it was moved, move it back. If it was deleted, run the command named |
-| A hub with no `hop.json` | If the folder is no longer a hub, move out anything needed and remove it. Then move the hub back there if it was moved, or run the command named |
+| Hubs that are gone | Move back a moved hub, reconnect a disk. For deleted hubs, run the dry run named, check its list, then run the command |
+| A folder with no `hop.json` or repository | Move out anything needed and remove it. The hub then counts as gone |
+| A hub with no `hop.json` that may hold a repository or worktrees | Do not remove it. Restore its `hop.json` |
 | A hub that cannot be read | Repair its `hop.json` or make it readable |
 | `state.json` or the hopspace's `hop.json` cannot be read, so hubs cannot be listed | Repair the file it names; do not delete it |
 | A dependency folder that cannot be checked | Make it readable, or remove that worktree |
 
-The command named is `git hop prune`; `git hop prune --all` when the hub is
-registered under another repository ID, as a clone of the same org and repo
-from another host is, which plain `prune` run here does not cover; or
-`git hop doctor --fix` for a hub `state.json` does not record. A moved hub has
-to go back: its worktrees are recorded at the old place, so their links from
-the new one can be missed.
+#### Gone hubs
+
+The command named forgets every gone hub it covers, not only those in the
+reason: a moved one, one on a disk that is not connected, one of another
+repository with `--all`. Once forgotten, the links from its worktrees are not
+seen, and the next `env gc` can delete what they point to. So run the dry run
+first. A moved hub has to go back: its worktrees are recorded at the old place.
+
+| Command named | When |
+|---------------|------|
+| `git hop prune`, run in this hub | The gone hubs are registered under this hub's repository ID |
+| `git hop prune --all` | One is registered under another ID, as a clone of the same org and repo from another host is, or this hub is not in `state.json` |
+| `git hop doctor --fix`, run in this hub | `state.json` does not record the hub |
+
+#### A hub that lost its hop.json
+
+A `--global` hub is its own bare repository: removing its folder loses every
+commit that is nowhere else, and leaves its worktrees unusable. A folder
+counts as holding a repository when anything in it is named `.git`, `HEAD`,
+`objects` or `packed-refs`, or when it cannot be looked into.
+
+Restore `hop.json` from a backup. `git hop init` does not rebuild it
+correctly: the new file is not marked `--global`, and it takes `org` and
+`repo` from the origin URL as `url.<base>.insteadOf` rewrites it.
 
 Installs in the old layout can also be linked from hubs of other
 repositories, so those are searched for through every worktree git-hop knows.
