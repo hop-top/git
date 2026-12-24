@@ -150,6 +150,10 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 	// copied), before the set-up and hooks below run mise. Never fatal.
 	trustWorktreeMise(execMise{}, p.MiseMode, forkSource(fs, p.Git, hub, p.Start), worktreePath)
 
+	// Opt-in: another worktree's Cargo build output, cloned copy-on-write,
+	// before the set-up and hooks that may build. Never fatal.
+	cloneCargoTarget(g, hub, worktreePath, forkSource(fs, p.Git, hub, p.Start), p.DefaultBranch, config.NewGitConfig())
+
 	// Environment and shared deps before post-worktree-add, so the hook
 	// finds .env, the compose override and linked deps. Never fatal.
 	envTarget := services.EnvTarget{

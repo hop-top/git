@@ -80,6 +80,13 @@ entries over hop.add.copyIgnoredMaxSize (default 10m) are skipped and
 reported. Disable with --no-copy-ignored or 'git config hop.add.copyIgnored
 false'.
 
+With 'git config hop.add.cloneCargoTarget true', a Rust project's new
+worktree gets a copy-on-write clone of target/ from the worktree it was
+created from, or the default branch's, when the Cargo.lock is the same.
+'git config hop.add.cloneCargoTargetSiblings true' takes any sibling's.
+What is in a target/ runs in the builds that reuse it, so take it only
+from code you would run. Where no clone is possible, add says why.
+
 To keep one ignored path out of that copy, put #-hop-# on a comment line
 directly above its pattern in any ignore file:
 
@@ -223,6 +230,7 @@ will skip, each with its reason (built-in default, hop.add.copyIgnoredExclude,
 				copyPreview: func() {
 					previewCopyIgnored(fs, g, hub, hopspacePath, worktreePath, start, globalConfig,
 						config.NewGitConfig(), copyIgnoredOverride(cmd, addCopyIgnoredFlag, addNoCopyIgnoredFlag))
+					previewCargoTarget(fs, forkSource(fs, g, hub, start), config.NewGitConfig())
 				},
 			})
 			if output.IsStructured() {

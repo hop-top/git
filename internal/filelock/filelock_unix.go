@@ -23,6 +23,18 @@ func tryFlock(f *os.File) (bool, error) {
 	return false, err
 }
 
+// tryFlockShared is tryFlock for a shared lock.
+func tryFlockShared(f *os.File) (bool, error) {
+	err := unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return false, nil
+	}
+	return false, err
+}
+
 func unflock(f *os.File) error {
 	return unix.Flock(int(f.Fd()), unix.LOCK_UN)
 }
