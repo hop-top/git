@@ -340,9 +340,8 @@ git config hop.add.copyIgnoredMaxSize 50m
 #### Keeping an ignored path out of the copy: `#-hop-#`
 
 Some ignored paths belong to one worktree only — a local task database,
-a per-checkout scratch directory. Put `#-hop-#` on a comment line
-directly above the pattern and `git hop add` leaves everything that
-pattern ignores behind:
+a per-checkout scratch directory, a secret. Put `#-hop-#` on a comment line
+directly above the pattern:
 
 ```gitignore
 # task-tracker state, one per checkout
@@ -353,12 +352,29 @@ pattern ignores behind:
 tmp/
 ```
 
+`git hop add` never copies a file or folder that a marked pattern ignores, as
+`git check-ignore` decides it, even when the folder around it is copied. When
+a marker is in play and git cannot say which rule decides a path, that path
+is not copied, and one warning names it.
+
+(Earlier releases copied such paths, with a warning that markers were not
+applied.)
+
 The marker applies to the comment block immediately above a pattern; a
 blank line or another pattern ends the block. It works in every file git
 reads ignore rules from — the root `.gitignore`, nested `.gitignore`
-files, `.git/info/exclude`, and the global excludes file — because
-`git hop add` asks `git check-ignore` which rule decided each entry and
-checks that rule's file.
+files (a tool cache's own `.gitignore` holding `*` included),
+`.git/info/exclude`, and the global excludes file.
+
+"As `git check-ignore` decides it" matters in one case: a rule that ignores
+a folder decides everything inside it. With `config/` ignored by an unmarked
+pattern, a marked `.env` pattern does not reach `config/.env`; mark
+`config/` itself to keep it out.
+
+A folder whose every file is left out is not created. `git hop add
+--dry-run` and `-V` give one line for each folder left out, and one for each
+folder copied without some of its files. With no marker in any ignore file
+that applies, git is not asked and nothing is left out.
 
 The marker cannot share the pattern's own line. Git only treats `#` as a
 comment at the start of a line, so `.tlc/ #-hop-#` would become a pattern
