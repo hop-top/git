@@ -198,6 +198,30 @@ func TestRemoveHub_PortsEntryOfAGoneWorktree(t *testing.T) {
 	assert.True(t, rec.Removed, out)
 }
 
+// Beside a hub that keeps the hopspace, that entry goes with the removed
+// hub: nothing would drop it later.
+func TestRemoveHub_PortsEntryOfAGoneWorktreeGoes(t *testing.T) {
+	w := newDiskWorld(t)
+	w.hubs("real/g1", "real/g2")
+	w.link("real", "lk")
+	w.inState("lk/g1", "lk/g2")
+	w.records("lk/g1", "lk/g2")
+	w.env("lk/g1", "real/g1", "gone")
+	theirs, _ := w.env("lk/g2", "real/g2", "gone")
+
+	rec, out := w.removeAsPreviewed("lk/g1")
+
+	assert.Equal(t, "still used by "+w.path("lk/g2"), rec.Reason, out)
+	ports, err := config.NewLoader(w.fs).LoadPortsConfig(w.hopspace)
+	require.NoError(t, err)
+	assert.Len(t, ports.Branches, 1)
+	assert.Contains(t, ports.Branches, theirs)
+	vols, err := config.NewLoader(w.fs).LoadVolumesConfig(w.hopspace)
+	require.NoError(t, err)
+	assert.Len(t, vols.Branches, 1)
+	assert.Contains(t, vols.Branches, theirs)
+}
+
 // What the command removes for a target: never a symlink, never a
 // directory other than the one the path leads to.
 func TestHubTarget(t *testing.T) {
