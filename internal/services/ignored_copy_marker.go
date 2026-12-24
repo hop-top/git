@@ -77,7 +77,7 @@ var utf8BOM = []byte{0xef, 0xbb, 0xbf}
 // global excludes file are git's business and easy to get subtly wrong.
 func markVerdicts(fs afero.Fs, g StatusRunner, worktreePath string, paths []string) (map[string]SkipReason, error) {
 	verdicts := map[string]SkipReason{}
-	asked, of := spellings(g, worktreePath, paths)
+	asked, of := askedNames(g, worktreePath, paths)
 	matches, err := g.CheckIgnore(worktreePath, asked)
 	if err != nil {
 		for _, p := range paths {
@@ -127,12 +127,12 @@ func markVerdicts(fs afero.Fs, g StatusRunner, worktreePath string, paths []stri
 	return verdicts, firstErr
 }
 
-// spellings returns the names to ask git about for paths, and for each the
+// askedNames returns the names to ask git about for paths, and for each the
 // index of the path it stands for. Where git composes the names it reads from
 // disk, a name that is not plain ASCII is asked about as it is on disk,
 // composed and decomposed: check-ignore takes what it is given, and a pattern
 // may be written either way. When in doubt whether git does, all are asked.
-func spellings(g StatusRunner, worktreePath string, paths []string) ([]string, []int) {
+func askedNames(g StatusRunner, worktreePath string, paths []string) ([]string, []int) {
 	asked := make([]string, 0, len(paths))
 	of := make([]int, 0, len(paths))
 	composes, known := false, false
