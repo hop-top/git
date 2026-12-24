@@ -155,9 +155,21 @@ func migrateSharedEntries(cfg *config.HopspaceConfig, owner func(path string) st
 // migrateLocked migrates cfg, the shared hopspace's hop.json as loaded
 // under its lock for the hub at hubPath, and saves the result, backing
 // the old file up next to it first. Nothing is written when there is
-// nothing to migrate.
-func (h *Hopspace) migrateLocked(cfg *config.HopspaceConfig, hubPath string) error {
-	renames, changed := migrateSharedEntries(cfg, worktreeOwner(h.fs, hubPath), worktreeGone(h.fs))
+// nothing to migrate. moved, when set, is where the hub's worktree being
+// recorded anew was: it is the hub's unless another known hub's, and its
+// record stays though nothing is there any more.
+func (h *Hopspace) migrateLocked(cfg *config.HopspaceConfig, hubPath, moved string) error {
+	owner := worktreeOwner(h.fs, hubPath)
+	if moved != "" {
+		known := owner
+		owner = func(path string) string {
+			if hub := known(path); hub != "" || !state.SamePath(path, moved) {
+				return hub
+			}
+			return hubPath
+		}
+	}
+	renames, changed := migrateSharedEntries(cfg, owner, worktreeGone(h.fs))
 	if !changed {
 		return nil
 	}
@@ -234,6 +246,19 @@ func takeEntry(cfg *config.HopspaceConfig, hopspacePath, hubPath, key string) co
 		e.PackageManagers = nil
 	}
 	return e
+}
+
+// rekeyEntry moves the worktree record under from to to (takeEntry). The
+// members git-hop does not model go with it (renames, for the write),
+// unless packageManagers stay under from: they stay with those, as the
+// migration keeps them.
+func rekeyEntry(cfg *config.HopspaceConfig, hopspacePath, hubPath, from, to string, renames map[string]string) {
+	e := takeEntry(cfg, hopspacePath, hubPath, from)
+	_, stays := cfg.Branches[from]
+	cfg.Branches[to] = e
+	if !stays && from != to {
+		renames[from] = to
+	}
 }
 
 // hopJSONBackupFormat is the UTC stamp in a hop.json backup's name, the
