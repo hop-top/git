@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -297,13 +298,16 @@ func runPruneAll(fs afero.Fs, g git.GitInterface, st *state.State, dryRun bool, 
 	counts := pruneCounts{
 		worktrees:         prunedCount(worktrees) + prunedCount(gitWorktrees),
 		hubs:              len(hubs),
-		hopJSONEntries:    prunedCount(hopJSON),
 		repairBackups:     len(backups),
 		conversionBackups: len(conversions),
 		tempFiles:         len(temps),
 	}
-	for _, rec := range shared {
+	for _, rec := range append(slices.Clone(hopJSON), shared...) {
 		switch rec.Kind {
+		case pruneKindHopJSONEntry:
+			if rec.Action != pruneActionSkipped {
+				counts.hopJSONEntries++
+			}
 		case pruneKindHopspaceRecord:
 			counts.hopspaceRecords++
 		case pruneKindPortsEntry:

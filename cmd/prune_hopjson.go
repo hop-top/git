@@ -35,19 +35,24 @@ import (
 // (skipLockedEntry): like `git worktree prune`, prune leaves it for the
 // user to unlock. The returned records include the skipped rows.
 func pruneOrphanedHubBranches(fs afero.Fs, g git.GitInterface, st *state.State, dryRun bool) []pruneRecord {
-	return pruneHubBranchesKeeping(fs, g, st, dryRun, nil)
+	rows, drops := pruneHubBranchesKeeping(fs, g, st, dryRun, nil)
+	for _, d := range drops {
+		rows = append(rows, d.rec)
+	}
+	return rows
 }
 
 // pruneHubBranchesKeeping is pruneOrphanedHubBranches also leaving alone
 // every row whose worktree path keep reports true for. A nil keep keeps
 // nothing beyond the locked rows.
-func pruneHubBranchesKeeping(fs afero.Fs, g git.GitInterface, st *state.State, dryRun bool, keep func(path string) bool) []pruneRecord {
+func pruneHubBranchesKeeping(fs afero.Fs, g git.GitInterface, st *state.State, dryRun bool, keep func(path string) bool) ([]pruneRecord, []goneHubDrop) {
 	prefix := "Pruning"
 	if dryRun {
 		prefix = "[dry-run] Would prune"
 	}
 
 	var pruned []pruneRecord
+	var drops []goneHubDrop
 	for _, h := range hubPathsFromState(st) {
 		hubPath := h.path
 		hub, err := hop.LoadHub(fs, hubPath)
@@ -89,8 +94,15 @@ func pruneHubBranchesKeeping(fs afero.Fs, g git.GitInterface, st *state.State, d
 		if len(plan.Actions) == 0 {
 			continue
 		}
+		// What the hopspace holds for the worktrees of the entries gone.
+		dropRecords := func(entries []pruneRecord) {
+			for _, e := range entries {
+				drops = append(drops, pruneWorktreeRecords(fs, h.repoID, hub, hubPath, e.Branch, e.Path, dryRun)...)
+			}
+		}
 		if dryRun {
 			pruned = append(pruned, entries...)
+			dropRecords(entries)
 			continue
 		}
 
@@ -108,9 +120,10 @@ func pruneHubBranchesKeeping(fs afero.Fs, g git.GitInterface, st *state.State, d
 		// every entry it reaches changes hop.json, so the landed entries
 		// are the first mutations of them.
 		pruned = append(pruned, entries[:mutations]...)
+		dropRecords(entries[:mutations])
 	}
 
-	return pruned
+	return pruned, drops
 }
 
 // stateScopedToHub returns a state view containing only hubPath, so a

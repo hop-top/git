@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,15 +19,9 @@ import (
 type removedHub struct {
 	// paths are the spellings, the one given to remove first.
 	paths []string
-	// link is set when the path given to remove is itself a symlink: the
-	// link goes, and the directory it leads to stays.
-	link bool
-	// stays lists, for a link, the other paths of that directory: a hub
-	// that outlives the removal.
-	stays []string
-	// others holds what a spelling through a symlink records for
-	// worktrees that are not this hub's, the link having led elsewhere;
-	// mixed lists those spellings.
+	// others holds what a spelling through a symlink records that may not
+	// be this hub's, the link having led elsewhere; mixed lists those
+	// spellings.
 	others map[hubWorktree]bool
 	mixed  []string
 }
@@ -34,14 +29,29 @@ type removedHub struct {
 // hubWorktree is a record's hub and worktree, as recorded.
 type hubWorktree struct{ hub, worktree string }
 
+// spellingsByDir lists, by worktree directory, the hub paths it is recorded
+// under.
+type spellingsByDir map[string]map[string]bool
+
+func (s spellingsByDir) add(hubPath, worktree string) {
+	if hubPath == "" || worktree == "" {
+		return
+	}
+	dir := state.ResolvePath(worktree)
+	if s[dir] == nil {
+		s[dir] = map[string]bool{}
+	}
+	s[dir][state.WorktreeKey(hubPath)] = true
+}
+
+// of counts the hub paths the directory of worktree is recorded under.
+func (s spellingsByDir) of(worktree string) int { return len(s[state.ResolvePath(worktree)]) }
+
 // removedHubAt settles the paths of the hub at hubPath, of hub's
 // repository, among those state (nil when unreadable) and the data-home
 // hopspace record. Call it before anything is deleted.
 func removedHubAt(fs afero.Fs, st *state.State, hub *hop.Hub, hubPath string) removedHub {
 	r := removedHub{paths: []string{state.WorktreeKey(hubPath)}, others: map[hubWorktree]bool{}}
-	if info, err := lstat(fs, r.paths[0]); err == nil {
-		r.link = info.Mode()&os.ModeSymlink != 0
-	}
 
 	var hubs []string
 	var entries []hubWorktree
@@ -62,14 +72,9 @@ func removedHubAt(fs afero.Fs, st *state.State, hub *hop.Hub, hubPath string) re
 		}
 	}
 	hopspacePath := hop.GetHopspacePath(hop.GetGitHopDataHome(), hop.RepoRefFor(hubPath, hub.Config.Repo))
-	// The directories the hopspace records under a hub's own path.
-	direct := map[string]bool{}
 	if hs, err := hop.LoadHopspace(fs, hopspacePath); err == nil {
 		for _, rec := range hs.Config.Branches {
 			record(rec.Hub, rec.Path)
-			if rec.Hub != "" && !throughLink(rec.Hub) {
-				direct[state.ResolvePath(rec.Path)] = true
-			}
 		}
 	}
 	if ports, err := config.NewLoader(fs).LoadPortsConfig(hopspacePath); err == nil {
@@ -80,24 +85,29 @@ func removedHubAt(fs afero.Fs, st *state.State, hub *hop.Hub, hubPath string) re
 
 	slices.Sort(hubs)
 	for _, path := range slices.Compact(hubs) {
-		switch {
-		case path == "" || !state.SamePath(path, hubPath):
-		case !r.link || sameEntry(path, hubPath):
-			if !slices.Contains(r.paths, state.WorktreeKey(path)) {
-				r.paths = append(r.paths, state.WorktreeKey(path))
-			}
-		default:
-			r.stays = append(r.stays, path)
+		if path != "" && state.SamePath(path, hubPath) && !slices.Contains(r.paths, state.WorktreeKey(path)) {
+			r.paths = append(r.paths, state.WorktreeKey(path))
 		}
 	}
-	if r.link {
-		// Recorded or not: a hub moved behind the link may be neither.
-		r.stays = append(r.stays, state.ResolvePath(hubPath))
-	}
 
+	spellings := spellingsByDir{}
+	for _, e := range entries {
+		spellings.add(e.hub, e.worktree)
+	}
 	own := ownWorktrees(fs, hub, hubPath)
 	for _, e := range entries {
-		if !r.is(e.hub) || !throughLink(e.hub) || own(e.worktree) && !direct[state.ResolvePath(e.worktree)] {
+		// Under a path that never led elsewhere, or naming no worktree,
+		// it is this hub's.
+		if !r.is(e.hub) || !throughLink(e.hub) || e.worktree == "" {
+			continue
+		}
+		// So is a worktree that is nowhere, by a path that says where it
+		// was: it is evidence of no other hub.
+		if _, err := fs.Stat(e.worktree); errors.Is(err, os.ErrNotExist) && !throughLink(e.worktree) {
+			continue
+		}
+		// Recorded under one path only, and this hub's.
+		if own(e.worktree) && spellings.of(e.worktree) < 2 {
 			continue
 		}
 		key := state.WorktreeKey(e.hub)
@@ -147,16 +157,6 @@ func entryWorktree(key, worktree string) string {
 	return worktree
 }
 
-// sameEntry reports whether a and b name the same directory entry: unlike
-// state.SamePath, a symlink differs from what it leads to.
-func sameEntry(a, b string) bool {
-	entry := func(p string) string {
-		p = state.WorktreeKey(p)
-		return filepath.Join(state.ResolvePath(filepath.Dir(p)), filepath.Base(p))
-	}
-	return entry(a) == entry(b)
-}
-
 // is reports whether path, as recorded, is a spelling of the removed hub.
 func (r removedHub) is(path string) bool {
 	return path != "" && slices.Contains(r.paths, state.WorktreeKey(path))
@@ -172,14 +172,4 @@ func (r removedHub) owns(hubPath, worktree string) bool {
 // of the removed hub under which nothing else is recorded.
 func (r removedHub) drops(path string) bool {
 	return r.is(path) && !slices.Contains(r.mixed, state.WorktreeKey(path))
-}
-
-// hubVolumes is the directory of the removed hub's volumes in the hopspace
-// at hopspacePath, or "". A hub removed through a symlink has none to
-// deal with: they belong to the directory that stays.
-func (r removedHub) hubVolumes(fs afero.Fs, hopspacePath string) string {
-	if r.link {
-		return ""
-	}
-	return hubVolumesIn(fs, hopspacePath, r.paths[0])
 }
