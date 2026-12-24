@@ -162,30 +162,92 @@ func TestCargoTarget_LeavesNoTemporaryBehind(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(filepath.Dir(h.dir), "bare.git", "git-hop-tmp"))
 }
 
+// The refusal names the link and where it leads, and comes before any file
+// is cloned.
 func TestCargoTarget_LinkLeadingOutSkips(t *testing.T) {
-	for name, arrange := range map[string]func(t *testing.T, h *cargoHub, src string){
-		"profile folder elsewhere": func(t *testing.T, h *cargoHub, src string) {
+	// arrange returns the link, below the source worktree, and where it leads.
+	for name, arrange := range map[string]func(t *testing.T, h *cargoHub, src string) (string, string){
+		"profile folder elsewhere": func(t *testing.T, h *cargoHub, src string) (string, string) {
 			elsewhere := filepath.Join(h.dir, "elsewhere")
 			write(t, filepath.Join(elsewhere, "app"), "x")
 			require.NoError(t, os.Symlink(elsewhere, filepath.Join(src, "target", "release")))
+			return "target/release", resolved(t, elsewhere)
 		},
-		"dangling relative link": func(t *testing.T, _ *cargoHub, src string) {
+		"dangling relative link": func(t *testing.T, _ *cargoHub, src string) (string, string) {
 			require.NoError(t, os.Symlink("../../gone", filepath.Join(src, "target", "debug", "out")))
+			return "target/debug/out", filepath.Join(resolved(t, src), "gone")
 		},
-		"into the worktree, outside target": func(t *testing.T, _ *cargoHub, src string) {
+		"into the worktree, outside target": func(t *testing.T, _ *cargoHub, src string) (string, string) {
 			require.NoError(t, os.Symlink("../../Cargo.toml", filepath.Join(src, "target", "debug", "manifest")))
+			return "target/debug/manifest", filepath.Join(resolved(t, src), "Cargo.toml")
+		},
+		"two links, one named": func(t *testing.T, h *cargoHub, src string) (string, string) {
+			elsewhere := filepath.Join(h.dir, "elsewhere")
+			write(t, elsewhere, "x")
+			require.NoError(t, os.Symlink(elsewhere, filepath.Join(src, "target", "debug", "one")))
+			require.NoError(t, os.Symlink(elsewhere, filepath.Join(src, "target", "debug", "two")))
+			return "target/debug/one", resolved(t, elsewhere)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newCargoHub(t)
 			src := built(t, rustWorktree(t, h.dir, "main", "v1"), h.hourAgo)
-			arrange(t, h, src)
+			link, to := arrange(t, h, src)
+			dest := rustWorktree(t, h.dir, "feat", "v1")
+			req := h.request(dest, src, src)
+			cloned := 0
+			req.Clone = func(from, into string) error {
+				cloned++
+				return copyCloner(from, into)
+			}
+
+			res := cloneTarget(t, req)
+
+			assert.Empty(t, res.Source)
+			assert.Equal(t, src+": its target/ has a link that leads out of it: "+
+				filepath.FromSlash(link)+" -> "+to, res.Skipped)
+			assert.Zero(t, cloned, "files cloned before the refusal")
+			assertNoTarget(t, dest)
+		})
+	}
+}
+
+func resolved(t *testing.T, path string) string {
+	t.Helper()
+	got, err := filepath.EvalSymlinks(path)
+	require.NoError(t, err)
+	return got
+}
+
+// A clone with every unit left out would reuse nothing.
+func TestCargoTarget_NoUnitLeftSkips(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cargoHome func(h *cargoHub, src string) string
+		reason    string
+	}{
+		"cargo home elsewhere": {
+			cargoHome: func(h *cargoHub, _ string) string { return h.cargoHome },
+			reason:    "every unit built there recorded paths of that worktree, so none could be reused",
+		},
+		"cargo home in the source": {
+			cargoHome: func(_ *cargoHub, src string) string { return filepath.Join(src, ".cargo-home") },
+			reason: "every unit built there recorded paths of that worktree, so none could be reused" +
+				" (CARGO_HOME is inside it)",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newCargoHub(t)
+			src := built(t, rustWorktree(t, h.dir, "main", "v1"), h.hourAgo)
+			h.cargoHome = tc.cargoHome(h, src)
+			write(t, filepath.Join(src, "target", "debug", ".fingerprint", "dep-1", "dep-lib-dep"),
+				"\x00"+src+"/table.txt\x00")
 			dest := rustWorktree(t, h.dir, "feat", "v1")
 
 			res := cloneTarget(t, h.request(dest, src, src))
 
 			assert.Empty(t, res.Source)
-			assert.Contains(t, res.Skipped, "a link that leads out of it")
+			assert.Empty(t, res.Rebuild)
+			assert.Equal(t, src+": "+tc.reason, res.Skipped)
 			assertNoTarget(t, dest)
 		})
 	}
