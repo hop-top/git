@@ -106,13 +106,16 @@ func isBranchKey(key string) bool {
 // migrateSharedEntries moves the worktree records cfg keys by branch, as
 // an earlier release wrote a shared hopspace, to their worktree's path,
 // naming the branch and the hub in each. owner returns the known hub a
-// worktree path belongs to, "" when none: a record of no known hub's
-// worktree is dropped. An entry's packageManagers, which configure the
+// worktree path belongs to, "" when none, and gone reports whether the
+// path is known not to exist. A record of no known hub's worktree is left
+// as it is while the worktree may be there: it is all that says a hub
+// state.json has lost uses the hopspace, and it moves once the hub is
+// known again. Gone, it is dropped. An entry's packageManagers, which configure the
 // branch rather than one worktree, stay under the branch key. A branch
 // key without a path already is such settings and is left as it is, so a
 // second run changes nothing. Returns the keys moved, old to new, and
 // whether cfg changed.
-func migrateSharedEntries(cfg *config.HopspaceConfig, owner func(path string) string) (map[string]string, bool) {
+func migrateSharedEntries(cfg *config.HopspaceConfig, owner func(path string) string, gone func(path string) bool) (map[string]string, bool) {
 	renames := make(map[string]string)
 	changed := false
 	for _, k := range sortedEntryKeys(cfg.Branches) {
@@ -120,18 +123,21 @@ func migrateSharedEntries(cfg *config.HopspaceConfig, owner func(path string) st
 		if !isBranchKey(k) || e.Path == "" {
 			continue
 		}
+		hub, key, taken := "", "", false
+		if filepath.IsAbs(e.Path) {
+			hub, key = owner(e.Path), state.WorktreeKey(e.Path)
+			_, taken = cfg.Branches[key]
+		}
+		if hub == "" && !taken && !gone(e.Path) {
+			continue
+		}
 		changed = true
 		delete(cfg.Branches, k)
 		if len(e.PackageManagers) > 0 {
 			cfg.Branches[k] = config.HopspaceBranch{PackageManagers: e.PackageManagers}
 		}
-		hub := ""
-		if filepath.IsAbs(e.Path) {
-			hub = owner(e.Path)
-		}
-		key := state.WorktreeKey(e.Path)
-		if _, taken := cfg.Branches[key]; hub == "" || taken {
-			// No known hub's worktree, or a record under its path is
+		if hub == "" || taken {
+			// The worktree is gone, or a record under its path is
 			// already there (written since).
 			continue
 		}
@@ -151,7 +157,7 @@ func migrateSharedEntries(cfg *config.HopspaceConfig, owner func(path string) st
 // the old file up next to it first. Nothing is written when there is
 // nothing to migrate.
 func (h *Hopspace) migrateLocked(cfg *config.HopspaceConfig, hubPath string) error {
-	renames, changed := migrateSharedEntries(cfg, worktreeOwner(h.fs, hubPath))
+	renames, changed := migrateSharedEntries(cfg, worktreeOwner(h.fs, hubPath), worktreeGone(h.fs))
 	if !changed {
 		return nil
 	}
@@ -201,6 +207,33 @@ func worktreeOwner(fs afero.Fs, currentHub string) func(string) string {
 		}
 		return best
 	}
+}
+
+// worktreeGone returns a function reporting whether a recorded worktree
+// path is known not to exist: a relative one, or one that cannot be
+// looked at, is not.
+func worktreeGone(fs afero.Fs) func(string) bool {
+	return func(path string) bool {
+		if !filepath.IsAbs(path) {
+			return false
+		}
+		_, err := fs.Stat(path)
+		return errors.Is(err, os.ErrNotExist)
+	}
+}
+
+// takeEntry removes the worktree record under key from cfg, the hop.json
+// of the hopspace of the hub at hubPath, and returns it. A record still
+// keyed by branch in a shared hopspace (kept for want of its hub) shares
+// that entry with the branch's packageManagers, which stay.
+func takeEntry(cfg *config.HopspaceConfig, hopspacePath, hubPath, key string) config.HopspaceBranch {
+	e := cfg.Branches[key]
+	delete(cfg.Branches, key)
+	if SharedHopspace(hopspacePath, hubPath) && isBranchKey(key) && len(e.PackageManagers) > 0 {
+		cfg.Branches[key] = config.HopspaceBranch{PackageManagers: e.PackageManagers}
+		e.PackageManagers = nil
+	}
+	return e
 }
 
 // hopJSONBackupFormat is the UTC stamp in a hop.json backup's name, the

@@ -51,6 +51,7 @@ func assertRemoveKeeps(t *testing.T, fs afero.Fs, hubPath, hopspacePath, why str
 	if !strings.HasPrefix(why, "still used by") {
 		hint = "delete it by hand once no worktree links into it"
 	}
+	assert.NotContains(t, stdout+stderr, "volume data is not needed")
 	assert.Contains(t, stdout+stderr, hint)
 
 	exists, _ := afero.DirExists(fs, hopspacePath)
@@ -193,4 +194,144 @@ func TestRemoveHub_RecordsWithoutAHub(t *testing.T) {
 			assert.False(t, exists)
 		})
 	}
+}
+
+// A --global hub that was moved: state records it at its old path, and so
+// do the hopspace's records.
+func TestRemoveHub_MovedHubStateStillRecords(t *testing.T) {
+	for name, deleteVolumes := range map[string]bool{"volumes kept": false, "--delete-volumes": true} {
+		t.Run(name, func(t *testing.T) {
+			fs, g1, g2, hopspacePath := unrecordedFixture(t)
+			sharedHopspaceState(t, fs, map[string]bool{g1: true, g2: true})
+			volume := filepath.Join(hopspacePath, "volumes", "other", "data")
+			require.NoError(t, afero.WriteFile(fs, volume, []byte("v"), 0o644))
+			require.NoError(t, fs.Rename(g2, "/hubs/g2new"))
+
+			stdout, stderr := captureRemoveOutput(t, func() { previewRemoveHub(fs, g1, true, deleteVolumes) })
+			assert.Contains(t, stdout+stderr, "Would keep hopspace data at "+hopspacePath+": the hub "+g2+", which may use it, is gone")
+
+			stdout, stderr = captureRemoveOutput(t, func() { removeHub(fs, g1, deleteVolumes) })
+			assert.Contains(t, stdout+stderr, "the hub "+g2+", which may use it, is gone")
+			assert.Contains(t, stdout+stderr, "if that hub was deleted, 'git hop prune' (in another hub, or with --all) forgets it; "+
+				"delete it by hand once no worktree links into it and its volume data is not needed")
+			exists, _ := afero.Exists(fs, volume)
+			assert.True(t, exists, "another hub's volume data stays")
+		})
+	}
+}
+
+// The hint names doctor --fix for a gone hub that state has lost.
+func TestRemoveHub_GoneUnrecordedHubHint(t *testing.T) {
+	fs, g1, g2, _ := unrecordedFixture(t)
+	require.NoError(t, fs.RemoveAll(g2))
+
+	stdout, stderr := captureRemoveOutput(t, func() { removeHub(fs, g1, false) })
+
+	assert.Contains(t, stdout+stderr, "'git hop doctor --fix' in another hub forgets it")
+}
+
+// A second entry for a hub's directory, left by another repository that
+// had a hub there, must not decide for the entry that uses the hopspace,
+// whichever repository is looked at first.
+func TestRemoveHub_HubStateListsTwice(t *testing.T) {
+	for _, stale := range []string{"github.com/aaa/old", "github.com/zzz/old"} {
+		t.Run(stale, func(t *testing.T) {
+			isolateDoctorPaths(t)
+			fs := afero.NewMemMapFs()
+			g1, g2 := "/hubs/g1", "/hubs/g2"
+			hubFixture(t, fs, g1, true)
+			require.NoError(t, afero.WriteFile(fs, filepath.Join(g2, "hop.json"), []byte("{"), 0o644))
+			hopspacePath := sharedHopspaceFixture(t, fs, map[string]bool{g1: true, g2: true})
+			require.NoError(t, state.Update(fs, func(st *state.State) error {
+				st.Repositories[stale] = &state.RepositoryState{
+					Org: "old", Repo: "thing",
+					Hubs: []*state.HubState{{Path: g2, Mode: state.HubModeLocal}},
+				}
+				return nil
+			}))
+
+			assertRemoveKeeps(t, fs, g1, hopspacePath, "still used by "+g2)
+		})
+	}
+}
+
+// With state unreadable the hopspace is not to be deleted by hand.
+func TestRemoveHub_UnreadableStateHint(t *testing.T) {
+	fs, g1, _, _ := unrecordedFixture(t)
+	require.NoError(t, afero.WriteFile(fs, filepath.Join(state.GetStateHome(), "state.json"), []byte("{"), 0o644))
+
+	stdout, stderr := captureRemoveOutput(t, func() { removeHub(fs, g1, false) })
+
+	assert.Contains(t, stdout+stderr, "repair state.json; it is removed along with the last hub that uses it")
+	assert.NotContains(t, stdout+stderr, "by hand")
+}
+
+// Removing a default hub does not take the data-home hopspace from a
+// --global hub state has lost.
+func TestRemoveHub_DefaultHubBesideAnUnrecordedGlobalOne(t *testing.T) {
+	fs, g1, g2, hopspacePath := unrecordedFixture(t)
+	local := "/hubs/local"
+	hubFixture(t, fs, local, false)
+	sharedHopspaceState(t, fs, map[string]bool{local: false})
+	require.NoError(t, fs.RemoveAll(g1))
+
+	stdout, stderr := captureRemoveOutput(t, func() { previewRemoveHub(fs, local, true, false) })
+	assert.Contains(t, stdout+stderr, "Would keep hopspace data at "+hopspacePath)
+	stdout, stderr = captureRemoveOutput(t, func() { removeHub(fs, local, false) })
+	assert.Contains(t, stdout+stderr, g2)
+	exists, _ := afero.DirExists(fs, hopspacePath)
+	assert.True(t, exists)
+}
+
+// Three hubs of an earlier release, state lost: the records a kept
+// removal leaves still count at the next one.
+func TestRemoveHub_RecordsWithoutAHubSurviveARemoval(t *testing.T) {
+	isolateDoctorPaths(t)
+	fs := afero.NewMemMapFs()
+	g1, g2, g3 := "/hubs/g1", "/hubs/g2", "/hubs/g3"
+	for _, hub := range []string{g1, g2, g3} {
+		hubFixture(t, fs, hub, true)
+	}
+	hopspacePath := sharedHopspaceFixture(t, fs, nil)
+	require.NoError(t, config.NewWriter(fs).WriteHopspaceConfig(hopspacePath, &config.HopspaceConfig{
+		Branches: map[string]config.HopspaceBranch{
+			"feat": {Exists: true, Path: g2 + "/hops/main"},
+			"main": {Exists: true, Path: g3 + "/hops/main"},
+		},
+	}))
+
+	removeHub(fs, g1, false)
+	removeHub(fs, g3, false)
+
+	exists, _ := afero.DirExists(fs, hopspacePath)
+	assert.True(t, exists, "g2 may use it")
+	hs, err := hop.LoadHopspace(fs, hopspacePath)
+	require.NoError(t, err)
+	assert.Equal(t, g2+"/hops/main", hs.Config.Branches["feat"].Path)
+}
+
+// A known hub that does not use the hopspace accounts for the worktrees
+// its hop.json lists, outside it too.
+func TestRemoveHub_RecordWithoutAHubOfAKnownHubOutsideIt(t *testing.T) {
+	isolateDoctorPaths(t)
+	fs := afero.NewMemMapFs()
+	g1, local, worktree := "/hubs/g1", "/hubs/local", "/elsewhere/feat"
+	hubFixture(t, fs, g1, true)
+	hubFixture(t, fs, local, false)
+	require.NoError(t, fs.MkdirAll(worktree, 0o755))
+	hub, err := hop.LoadHub(fs, local)
+	require.NoError(t, err)
+	require.NoError(t, hub.Update(func(cfg *config.HubConfig) error {
+		cfg.Branches["feat"] = config.HubBranch{Path: worktree, HopspaceBranch: "feat"}
+		return nil
+	}))
+	hopspacePath := sharedHopspaceFixture(t, fs, map[string]bool{g1: true, local: false})
+	require.NoError(t, config.NewWriter(fs).WriteHopspaceConfig(hopspacePath, &config.HopspaceConfig{
+		Branches: map[string]config.HopspaceBranch{"feat": {Exists: true, Path: worktree}},
+	}))
+
+	removeHub(fs, g1, false)
+
+	exists, _ := afero.DirExists(fs, hopspacePath)
+	assert.False(t, exists)
 }

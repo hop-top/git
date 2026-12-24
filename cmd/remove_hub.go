@@ -120,7 +120,7 @@ func removeHub(fs afero.Fs, hubPath string, deleteVolumes bool) []removeRecord {
 		if _, err := services.DropHubEnvEntries(fs, d.path, hubPath); err != nil {
 			output.Warn("Failed to update ports and volumes: %v", err)
 		}
-		output.Hint("%s", d.hint())
+		output.Hint("%s", d.hint(len(volumeDataIn(fs, d.path, d.path)) > 0))
 		recs = append(recs, rec)
 	}
 	hintKeptVolumes(kept)
@@ -244,6 +244,8 @@ type dataHomeHopspace struct {
 	// stateErr is set when state could not be read: which hubs use the
 	// hopspace is then unknown, and it is kept.
 	stateErr error
+	// goneHint is what forgets a hub that keeps it for being gone.
+	goneHint string
 	// ofHub reports whether the hub removed uses it (is marked global),
 	// i.e. whether it records that hub's worktrees.
 	ofHub bool
@@ -269,12 +271,23 @@ func (d dataHomeHopspace) reason() string {
 	}
 }
 
-// hint says what becomes of a kept hopspace.
-func (d dataHomeHopspace) hint() string {
-	if d.stateErr == nil && len(d.usedBy) == 0 {
-		return "delete it by hand once no worktree links into it"
+// hint says what becomes of a kept hopspace. volumes is whether it holds
+// volume data, to be looked at before deleting it by hand.
+func (d dataHomeHopspace) hint(volumes bool) string {
+	switch {
+	case d.stateErr != nil:
+		return "repair state.json; it is removed along with the last hub that uses it"
+	case len(d.usedBy) > 0:
+		return "it is removed along with the last hub that uses it"
 	}
-	return "it is removed along with the last hub that uses it"
+	hint := "delete it by hand once no worktree links into it"
+	if volumes {
+		hint += " and its volume data is not needed"
+	}
+	if d.goneHint != "" {
+		hint = d.goneHint + "; " + hint
+	}
+	return hint
 }
 
 // record is the hopspace's remove record: removed, or kept and why.
@@ -310,16 +323,27 @@ func dataHomeHopspaceFor(fs afero.Fs, st *state.State, stErr error, hub *hop.Hub
 		d.mayBeUsed("cannot tell whether another hub uses it (%s is missing)", hopspaceRecordsPath(path))
 	}
 	for _, h := range hubs {
-		if h.recorded != nil {
-			if hubUsesHopspace(fs, h.repo, h.recorded, path) {
-				d.usedBy = append(d.usedBy, h.path)
+		// Gone, but with records here: it may have been moved rather
+		// than deleted, its worktrees still linking into the store.
+		if _, err := fs.Stat(h.path); h.named && errors.Is(err, os.ErrNotExist) {
+			if d.doubt == "" {
+				// What drops the records of a gone hub: prune goes by
+				// state, doctor takes those state has lost.
+				d.goneHint = "if that hub was deleted, 'git hop prune' (in another hub, or with --all) forgets it"
+				if len(h.recorded) == 0 {
+					d.goneHint = "if that hub was deleted, 'git hop doctor --fix' in another hub forgets it"
+				}
 			}
+			d.mayBeUsed("the hub %s, which may use it, is gone", h.path)
 			continue
 		}
-		// Only the hopspace records it: state has lost it, and it may
-		// have been moved rather than deleted.
-		if _, err := fs.Stat(h.path); errors.Is(err, os.ErrNotExist) {
-			d.mayBeUsed("the hub %s, which may use it, is gone", h.path)
+		if len(h.recorded) > 0 {
+			// Any entry of it that says so: another can be stale.
+			if slices.ContainsFunc(h.recorded, func(e hubEntry) bool {
+				return hubUsesHopspace(fs, e.repo, e.hub, path)
+			}) {
+				d.usedBy = append(d.usedBy, h.path)
+			}
 			continue
 		}
 		other, err := hop.LoadHub(fs, h.path)
@@ -347,7 +371,8 @@ func (d *dataHomeHopspace) mayBeUsed(format string, args ...any) {
 
 // unownedWorktree returns the first worktree on disk that records name
 // without a hub, as earlier releases wrote them, and that is neither one
-// of the hub removed (at hubPath) nor inside one of hubs, or "".
+// of the hub removed (at hubPath) or of hubs, as their hop.json lists
+// them, nor inside one of those hubs, or "".
 func unownedWorktree(fs afero.Fs, records []config.HopspaceBranch, hub *hop.Hub, hubPath string, hubs []hopspaceHub) string {
 	own := make([]string, 0, len(hub.Config.Branches))
 	for _, b := range hub.Config.Branches {
@@ -356,6 +381,11 @@ func unownedWorktree(fs afero.Fs, records []config.HopspaceBranch, hub *hop.Hub,
 	dirs := []string{hubPath}
 	for _, h := range hubs {
 		dirs = append(dirs, h.path)
+		if other, err := hop.LoadHub(fs, h.path); err == nil {
+			for _, b := range other.Config.Branches {
+				own = append(own, config.ResolveWorktreePath(b.Path, h.path))
+			}
+		}
 	}
 	for _, rec := range records {
 		if rec.Hub != "" || !filepath.IsAbs(rec.Path) || containsPath(own, rec.Path) {

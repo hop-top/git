@@ -68,7 +68,7 @@ func depsSharedScope(fs afero.Fs, hubPath, hopspacePath string, repo config.Repo
 			err, hopspaceRecordsPath(hopspacePath))
 	}
 	for _, h := range hubs {
-		if h.recorded != nil {
+		if len(h.recorded) > 0 {
 			addHub(h.path, "git hop prune")
 		} else {
 			// prune goes by state; doctor drops these.
