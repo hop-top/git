@@ -1,0 +1,96 @@
+# add treats each Cargo project git tracks below the worktree root (rs/)
+# like the root's, one line each, and leaves their target/ to nothing
+# else: not to the ignored-file copy, doctor or env gc.
+#
+# A stub cargo on PATH stands in for `cargo fetch`.
+
+[windows] skip
+
+mkdir $WORK/bin
+cp $WORK/cargo-stub $WORK/bin/cargo
+chmod 755 $WORK/bin/cargo
+env PATH=$WORK/bin${:}$PATH
+
+exec git init --bare $WORK/org/repo.git
+exec git clone $WORK/org/repo.git $WORK/seed
+cd $WORK/seed
+mkdir rs sdk/rs cli/testdata/rust
+cp $WORK/manifest rs/Cargo.toml
+cp $WORK/manifest rs/Cargo.lock
+cp $WORK/manifest sdk/rs/Cargo.toml
+cp $WORK/manifest sdk/rs/Cargo.lock
+cp $WORK/manifest cli/testdata/rust/Cargo.toml
+cp $WORK/manifest cli/testdata/rust/Cargo.lock
+cp $WORK/ignore .gitignore
+exec git add .
+exec git commit -m 'rust below the root'
+exec git push origin main
+cd $WORK
+
+exec git-hop $WORK/org/repo.git hub
+cd $WORK/hub
+
+# only rs/ is built in main
+mkdir hops/main/rs/target/debug/.fingerprint/dep-1
+cp $WORK/tag hops/main/rs/target/CACHEDIR.TAG
+cp $WORK/manifest hops/main/rs/target/debug/.fingerprint/dep-1/invoked.timestamp
+cp $WORK/manifest hops/main/rs/target/debug/app
+
+# off: not a word, and the small nested target/ is not copied as bytes
+cd hops/main
+exec git-hop add --dry-run feat/off
+stdout 'skip rs/target \(Cargo build output\)'
+exec git-hop add --no-env-start feat/off
+! exists $WORK/hub/hops/feat/off/rs/target
+! stdout '[Cc]lone[d]? [a-z/]*target/'
+
+# doctor and env gc leave a nested target/ alone
+cd $WORK/hub
+exec git-hop doctor --fix
+exists hops/main/rs/target/debug/app
+! stdout '(missing|local) (rs/)?target'
+exec git-hop env gc --force
+exists hops/main/rs/target/debug/app
+
+# on: the dry run lists each project
+exec git config --global hop.add.cloneCargoTarget true
+cd hops/main
+exec git-hop add --dry-run feat/on
+! stdout 'Would clone target/'
+stdout 'Would clone rs/target/ '
+stdout 'Would clone sdk/rs/target/ '
+! stdout 'testdata'
+! exists $WORK/hub/hops/feat/on
+
+# a unit naming a file of main, outside rs/, is left out and named
+cd $WORK/hub/hops/main
+mkdir rs/target/debug/build/watch-1
+exec sh -c 'echo cargo:rerun-if-changed=$(pwd -P)/config.txt > rs/target/debug/build/watch-1/output'
+
+# one line per project, cloned or not
+exec git-hop add --no-env-start feat/on
+[darwin] stdout '^Cloned rs/target/ from .*hops/main \(copy-on-write\)$'
+[darwin] exists $WORK/hub/hops/feat/on/rs/target/debug/app
+[darwin] stdout '^Left out of it, to build again here, what recorded paths of that worktree: watch$'
+[!darwin] stdout 'Cloned rs/target/ from|Did not clone rs/target/: the filesystem cannot clone files'
+stdout '^Did not clone sdk/rs/target/: no sibling worktree with the same Cargo.lock has a built target/$'
+! stdout 'testdata'
+! stdout '[Cc]lone[d]? target/'
+
+# a shared target directory is nobody's to clone
+env CARGO_TARGET_DIR=$WORK/shared
+exec git-hop add --no-env-start feat/shared
+stdout '^Did not clone rs/target/: CARGO_TARGET_DIR is set$'
+stdout '^Did not clone sdk/rs/target/: CARGO_TARGET_DIR is set$'
+! exists $WORK/hub/hops/feat/shared/rs/target
+
+-- manifest --
+[workspace]
+-- ignore --
+target/
+-- tag --
+Signature: 8a477f597d28d172789f06886806bc55
+# This file is a cache directory tag created by cargo.
+-- cargo-stub --
+#!/bin/sh
+exit 0

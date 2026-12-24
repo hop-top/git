@@ -94,6 +94,9 @@ func CloneCargoTarget(ctx context.Context, req CargoTargetRequest) (CargoTargetR
 	if _, err := os.Stat(filepath.Join(project, "Cargo.toml")); err != nil {
 		return CargoTargetResult{}, nil
 	}
+	if !cargoProjectInPlace(req.Dest, req.Project) {
+		return skip("its folder in the new worktree is reached through a link")
+	}
 	tmpRoot, err := cargoTmpRoot(req.Git, req.Dest)
 	if err != nil {
 		return CargoTargetResult{}, err
@@ -252,6 +255,9 @@ func cargoDistrust(req CargoTargetRequest, src cargoSource) string {
 			return "the new worktree was not created from it"
 		}
 	}
+	if !cargoProjectInPlace(src.path, req.Project) {
+		return "its project folder is reached through a link"
+	}
 	// A target/ that is tracked, or not ignored, may hold files a branch
 	// committed rather than files a build here made. icase: on a
 	// case-insensitive filesystem Target/ checks out into target/.
@@ -387,7 +393,7 @@ func cloneFromSource(ctx context.Context, req CargoTargetRequest, src cargoSourc
 
 	var leaves *linkLeavesError
 	if err := outwardLink(target); errors.As(err, &leaves) {
-		return nil, leaves.Error(), nil
+		return nil, leaves.in(req.Project), nil
 	} else if err != nil {
 		return nil, "", err
 	}
@@ -401,7 +407,7 @@ func cloneFromSource(ctx context.Context, req CargoTargetRequest, src cargoSourc
 	err = cloneTree(ctx, req.Clone, target, tmp, dest)
 	// A build can have made a link since the look above.
 	if errors.As(err, &leaves) {
-		return nil, leaves.Error(), nil
+		return nil, leaves.in(req.Project), nil
 	}
 	if err != nil {
 		return nil, "", err
