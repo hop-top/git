@@ -94,10 +94,10 @@ func pruneHubBranchesKeeping(fs afero.Fs, g git.GitInterface, st *state.State, d
 		if len(plan.Actions) == 0 {
 			continue
 		}
-		// What the hopspace holds for the worktrees of the entries gone.
+		// The hopspace's records of the worktrees whose entries go.
 		dropRecords := func(entries []pruneRecord) {
 			for _, e := range entries {
-				drops = append(drops, pruneWorktreeRecords(fs, h.repoID, hub, hubPath, e.Branch, e.Path, dryRun)...)
+				drops = append(drops, pruneWorktreeRecord(fs, h.repoID, hub, hubPath, e.Branch, e.Path, *registry, dryRun)...)
 			}
 		}
 		if dryRun {

@@ -14,17 +14,10 @@ import (
 	"hop.top/git/internal/state"
 )
 
-// Pruning a hub's hop.json entry drops what the shared hopspace holds for
-// that worktree, never its volume data, and keeps the entries that are the
-// only record of where data is.
-func TestPruneHubBranch_DropsItsHopspaceRecords(t *testing.T) {
-	for name, c := range map[string]struct {
-		dryRun, elsewhere bool
-	}{
-		"prune":                       {},
-		"dry run":                     {dryRun: true},
-		"data recorded only in entry": {elsewhere: true},
-	} {
+// Pruning a hub's hop.json entry drops the shared hopspace's record of that
+// worktree, and nothing that says which ports and data are the worktree's.
+func TestPruneHubBranch_DropsItsHopspaceRecord(t *testing.T) {
+	for name, dryRun := range map[string]bool{"prune": false, "dry run": true} {
 		t.Run(name, func(t *testing.T) {
 			w := newDiskWorld(t)
 			w.hubs("g1", "g2")
@@ -37,51 +30,77 @@ func TestPruneHubBranch_DropsItsHopspaceRecords(t *testing.T) {
 				return nil
 			}))
 			w.add("g1", "gone")
+			w.add("g2", "gone")
 			key, volumes := w.env("g1", "g1", "gone")
-			other, _ := w.env("g2", "g2", "gone")
-			if c.elsewhere {
-				volumes = filepath.Join(w.hopspace, "legacy", "gone")
-				require.NoError(t, os.MkdirAll(volumes, 0o755))
-				w.write(filepath.Join(volumes, "data"), "v")
-				cfg, err := config.NewLoader(w.fs).LoadVolumesConfig(w.hopspace)
-				require.NoError(t, err)
-				cfg.Branches[key] = config.BranchVolumes{Volumes: map[string]string{"db": volumes}}
-				require.NoError(t, config.NewWriter(w.fs).WriteVolumesConfig(w.hopspace, cfg))
-			}
 			require.NoError(t, os.RemoveAll(key))
 			st, err := state.LoadState(w.fs)
 			require.NoError(t, err)
 
 			var recs []pruneRecord
-			captureRemoveOutput(t, func() { recs = pruneOrphanedHubBranches(w.fs, git.New(), st, c.dryRun) })
+			captureRemoveOutput(t, func() { recs = pruneOrphanedHubBranches(w.fs, git.New(), st, dryRun) })
 
 			var kinds []string
 			for _, r := range recs {
 				kinds = append(kinds, r.Kind)
 			}
-			want := []string{pruneKindHopJSONEntry, pruneKindHopspaceRecord, pruneKindPortsEntry, pruneKindVolumesEntry}
-			if c.elsewhere {
-				want = want[:2]
-			}
-			assert.Equal(t, want, kinds)
-
-			hs, err := hop.LoadHopspace(w.fs, w.hopspace)
-			require.NoError(t, err)
+			assert.Equal(t, []string{pruneKindHopJSONEntry, pruneKindHopspaceRecord}, kinds)
+			assert.Equal(t, dryRun, w.recorded(key), "hopspace record")
+			assert.True(t, w.recorded(w.path("g2/hops/gone")), "the same branch of another hub")
 			ports, err := config.NewLoader(w.fs).LoadPortsConfig(w.hopspace)
 			require.NoError(t, err)
+			assert.Contains(t, ports.Branches, key)
 			vols, err := config.NewLoader(w.fs).LoadVolumesConfig(w.hopspace)
 			require.NoError(t, err)
-			_, recorded := hs.Config.Branches[key]
-			assert.Equal(t, c.dryRun, recorded, "hopspace record")
-			assert.Equal(t, c.dryRun || c.elsewhere, has(ports.Branches, key), "ports entry")
-			assert.Equal(t, c.dryRun || c.elsewhere, has(vols.Branches, key), "volumes entry")
-			assert.True(t, has(ports.Branches, other) && has(vols.Branches, other), "another hub's entries")
+			assert.Contains(t, vols.Branches, key)
 			assert.FileExists(t, filepath.Join(volumes, "data"))
 		})
 	}
 }
 
-func has[V any](m map[string]V, key string) bool {
-	_, ok := m[key]
+// Of what git still lists for the branch, only another directory that is
+// there keeps the record.
+func TestPruneWorktreeRecord_WorktreeGitMoved(t *testing.T) {
+	for name, c := range map[string]struct {
+		listed, branch string
+		make, kept     bool
+	}{
+		"moved":              {listed: "elsewhere", branch: "gone", make: true, kept: true},
+		"moved, gone since":  {listed: "elsewhere", branch: "gone"},
+		"at the old path":    {listed: "g1/hops/gone", branch: "gone"},
+		"of another branch":  {listed: "elsewhere", branch: "other", make: true},
+		"listed by no entry": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newDiskWorld(t)
+			w.hubs("g1")
+			w.records("g1")
+			w.add("g1", "gone")
+			key := w.path("g1/hops/gone")
+			require.NoError(t, os.RemoveAll(key))
+			registry := ""
+			if c.listed != "" {
+				registry = "worktree " + w.path(c.listed) + "\nHEAD 0\nbranch refs/heads/" + c.branch + "\n\n"
+			}
+			if c.make {
+				require.NoError(t, os.MkdirAll(w.path(c.listed), 0o755))
+				w.write(filepath.Join(w.path(c.listed), ".git"), "gitdir: x\n")
+			}
+			hub, err := hop.LoadHub(w.fs, w.path("g1"))
+			require.NoError(t, err)
+
+			captureRemoveOutput(t, func() {
+				pruneWorktreeRecord(w.fs, "github.com/test/repo", hub, w.path("g1"), "gone", key, registry, false)
+			})
+
+			assert.Equal(t, c.kept, w.recorded(key))
+		})
+	}
+}
+
+// recorded reports whether the hopspace records the worktree under key.
+func (w *diskWorld) recorded(key string) bool {
+	hs, err := hop.LoadHopspace(w.fs, w.hopspace)
+	require.NoError(w.t, err)
+	_, ok := hs.Config.Branches[key]
 	return ok
 }

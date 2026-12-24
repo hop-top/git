@@ -54,10 +54,10 @@ func removedHubAt(fs afero.Fs, st *state.State, hub *hop.Hub, hubPath string) re
 	r := removedHub{paths: []string{state.WorktreeKey(hubPath)}, others: map[hubWorktree]bool{}}
 
 	var hubs []string
-	var entries []hubWorktree
-	record := func(hubPath, worktree string) {
+	var entries, ports []hubWorktree
+	record := func(to *[]hubWorktree, hubPath, worktree string) {
 		hubs = append(hubs, hubPath)
-		entries = append(entries, hubWorktree{hubPath, worktree})
+		*to = append(*to, hubWorktree{hubPath, worktree})
 	}
 	if st != nil {
 		for _, e := range allHubEntries(st) {
@@ -66,7 +66,7 @@ func removedHubAt(fs afero.Fs, st *state.State, hub *hop.Hub, hubPath string) re
 		for _, repo := range st.Repositories {
 			for _, wt := range repo.Worktrees {
 				if wt != nil {
-					record(wt.HubPath, wt.Path)
+					record(&entries, wt.HubPath, wt.Path)
 				}
 			}
 		}
@@ -74,12 +74,12 @@ func removedHubAt(fs afero.Fs, st *state.State, hub *hop.Hub, hubPath string) re
 	hopspacePath := hop.GetHopspacePath(hop.GetGitHopDataHome(), hop.RepoRefFor(hubPath, hub.Config.Repo))
 	if hs, err := hop.LoadHopspace(fs, hopspacePath); err == nil {
 		for _, rec := range hs.Config.Branches {
-			record(rec.Hub, rec.Path)
+			record(&entries, rec.Hub, rec.Path)
 		}
 	}
-	if ports, err := config.NewLoader(fs).LoadPortsConfig(hopspacePath); err == nil {
-		for key, e := range ports.Branches {
-			record(e.Hub, entryWorktree(key, e.Worktree))
+	if cfg, err := config.NewLoader(fs).LoadPortsConfig(hopspacePath); err == nil {
+		for key, e := range cfg.Branches {
+			record(&ports, e.Hub, entryWorktree(key, e.Worktree))
 		}
 	}
 
@@ -91,18 +91,20 @@ func removedHubAt(fs afero.Fs, st *state.State, hub *hop.Hub, hubPath string) re
 	}
 
 	spellings := spellingsByDir{}
-	for _, e := range entries {
+	for _, e := range slices.Concat(entries, ports) {
 		spellings.add(e.hub, e.worktree)
 	}
 	own := ownWorktrees(fs, hub, hubPath)
-	for _, e := range entries {
+	for i, e := range slices.Concat(entries, ports) {
 		// Under a path that never led elsewhere it is this hub's.
 		if !r.is(e.hub) || !throughLink(e.hub) {
 			continue
 		}
 		// So is a worktree that is nowhere, by a path that says where it
 		// was, and an entry naming none: evidence of no other hub.
-		if _, err := fs.Stat(e.worktree); errors.Is(err, os.ErrNotExist) && !throughLink(e.worktree) {
+		_, err := fs.Stat(e.worktree)
+		missing := errors.Is(err, os.ErrNotExist)
+		if missing && !throughLink(e.worktree) {
 			continue
 		}
 		// Recorded under one path only, and this hub's.
@@ -111,7 +113,9 @@ func removedHubAt(fs afero.Fs, st *state.State, hub *hop.Hub, hubPath string) re
 		}
 		key := state.WorktreeKey(e.hub)
 		r.others[hubWorktree{key, state.WorktreeKey(e.worktree)}] = true
-		if !slices.Contains(r.mixed, key) {
+		// prune leaves a gone worktree's ports entry, so one alone is no
+		// sign of another hub: that hub has a record too.
+		if left := i >= len(entries) && missing; !left && !slices.Contains(r.mixed, key) {
 			r.mixed = append(r.mixed, key)
 		}
 	}
