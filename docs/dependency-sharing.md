@@ -139,7 +139,11 @@ the package manager, is a local install, handled as above.
 **pip** (`requirements.txt`): git-hop creates `venv/` in the worktree, with
 `python3` or else `python`, and runs the install command with it activated.
 An [install command override](#install-command-overrides) runs the same way,
-and a `pip` from outside a virtual environment refuses to run. Without a
+and a `pip` from outside a virtual environment refuses to run. git-hop
+writes a `pip.conf` (`pip.ini` on Windows) into the `venv/` it makes, which
+unsets `target`, `prefix`, `root` and `user` from your own pip configuration;
+the rest of it, such as a private index, still applies. A file named by
+`PIP_CONFIG_FILE` is read after it, so what that file sets wins. Without a
 `requirements.txt`, nothing is created or installed, even with a `setup.py`.
 `pip` does not remove packages dropped from `requirements.txt`; delete
 `venv/` to rebuild it.
@@ -149,22 +153,43 @@ in the worktree. Packages are shared by uv's own cache, which clones or
 hard-links them into each environment. `uv.lock` wins over a
 `requirements.txt` or `setup.py` in the same folder. As for every package
 manager, only a lockfile at the worktree root is detected.
-`UV_PROJECT_ENVIRONMENT` is honoured when it names a directory inside the
-worktree. Set to anything else, the worktrees would share one environment,
-so git-hop warns and leaves uv to you. A custom package manager named `uv`
-replaces the built-in one, along with this behaviour.
+`UV_PROJECT_ENVIRONMENT`, relative or absolute, is honoured when it resolves
+to a directory inside the worktree. Set to anything else, the worktrees would
+share one environment, so git-hop warns and leaves uv to you. A custom
+package manager named `uv` replaces the built-in definition, and with it the
+handling of `UV_PROJECT_ENVIRONMENT`.
+
+The install command, overrides included, runs with the worktree's own
+environment activated, so `uv pip install` and `uv sync --active` stay in it.
+
+**Settings not passed on.** pip and uv installs do not see variables that
+send them to another environment or project: `VIRTUAL_ENV`, `CONDA_PREFIX`,
+`PYTHONHOME`, `PIP_TARGET`, `PIP_PREFIX`, `PIP_ROOT`, `PIP_USER`,
+`PIP_PYTHON`, `UV_PROJECT`, `UV_WORKING_DIR` (and `UV_WORKING_DIRECTORY`),
+`UV_NO_PROJECT`, `UV_SYSTEM_PYTHON`, `UV_PIP_SYSTEM_PYTHON` and
+`UV_BREAK_SYSTEM_PACKAGES`; nor `UV_PYTHON` when the command runs `pip`.
+Settings in uv's configuration files are not overridden.
 
 A virtual environment git-hop did not create (no `.git-hop-local`, not
 linked into the store) is yours: git-hop does not install into it, report it
-or replace it. To hand it back to git-hop, remove it.
+or replace it. To hand it back to git-hop, remove it. `git hop add` never
+copies a virtual environment into the new worktree.
+
+An install that was interrupted stays git-hop's: the store records it until it
+finishes, `doctor` warns that it did not, and the next install runs again. If
+you replace such a half-built environment with your own before then, git-hop
+takes yours for the unfinished one and installs into it.
 
 Without `python3`/`python` or `uv` in `PATH`, git-hop warns and skips that
-install; the command still succeeds.
+install; the command still succeeds. If `python3` is there but cannot create
+an environment, `python` is tried.
 
 Earlier releases kept pip's `venv/` in the store and linked it into every
 worktree with the same `requirements.txt`, so they shared one environment.
 `git hop doctor` reports such worktrees, `doctor --fix` gives each its own,
-and `git hop env gc` removes the store copy once nothing links to it.
+and `git hop env gc` removes the store copy once nothing links to it. Where
+`uv.lock` has since taken over from a `requirements.txt` still there,
+`doctor` reports the leftover `venv/` links and `--fix` removes them.
 
 ### Installs from earlier releases
 
@@ -552,6 +577,9 @@ It detects:
   [npm and yarn in a worktree](#npm-and-yarn-in-a-worktree)) — error
 - **Broken symlinks** pointing to missing dependencies — error
 - **Missing dependencies** that should exist — error
+- **Missing dependencies whose tool is not in `PATH`** — warning naming the
+  tool. `--fix` skips any repair that needs a missing tool and carries on
+- **Links left by a superseded manager** (pip's, beside `uv.lock`) — error
 - **Missing links into the shared install**: removed (`rm -rf node_modules/*`),
   dangling, or pointing elsewhere in the store — error
 - **Damaged shared installs**: an install missing entries it was made
