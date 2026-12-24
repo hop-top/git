@@ -17,9 +17,10 @@ mv hub2 moved
 
 exec git-hop remove --no-prompt $WORK/hub1
 stdout 'Keeping hopspace data at .*: still used by .*hub3'
+stderr 'hint: the hub .*hub2, which may use it, is gone: while that holds, removing the last hub that uses it keeps it too'
 exec git-hop remove --no-prompt $WORK/hub3
 stdout 'Keeping hopspace data at .*: the hub .*hub2, which may use it, is gone'
-stderr 'hint: if that hub was deleted, .git hop prune. .in another hub, or with --all. forgets it; delete it by hand'
+stderr 'hint: if that hub was deleted, .git hop prune --all. forgets it; delete it by hand'
 exec git-hop prune --all
 stdout 'hub2'
 

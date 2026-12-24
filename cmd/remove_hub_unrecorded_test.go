@@ -212,7 +212,7 @@ func TestRemoveHub_MovedHubStateStillRecords(t *testing.T) {
 
 			stdout, stderr = captureRemoveOutput(t, func() { removeHub(fs, g1, deleteVolumes) })
 			assert.Contains(t, stdout+stderr, "the hub "+g2+", which may use it, is gone")
-			assert.Contains(t, stdout+stderr, "if that hub was deleted, 'git hop prune' (in another hub, or with --all) forgets it; "+
+			assert.Contains(t, stdout+stderr, "if that hub was deleted, 'git hop prune --all' forgets it; "+
 				"delete it by hand once no worktree links into it and its volume data is not needed")
 			exists, _ := afero.Exists(fs, volume)
 			assert.True(t, exists, "another hub's volume data stays")
@@ -222,7 +222,12 @@ func TestRemoveHub_MovedHubStateStillRecords(t *testing.T) {
 
 // The hint names doctor --fix for a gone hub that state has lost.
 func TestRemoveHub_GoneUnrecordedHubHint(t *testing.T) {
-	fs, g1, g2, _ := unrecordedFixture(t)
+	fs, g1, g2, hopspacePath := unrecordedFixture(t)
+	g3 := "/hubs/g3"
+	hubFixture(t, fs, g3, true)
+	hs, err := hop.LoadHopspace(fs, hopspacePath)
+	require.NoError(t, err)
+	require.NoError(t, hs.RegisterBranch(g3, "main", filepath.Join(g3, "hops", "main")))
 	require.NoError(t, fs.RemoveAll(g2))
 
 	stdout, stderr := captureRemoveOutput(t, func() { removeHub(fs, g1, false) })
