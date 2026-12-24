@@ -1,0 +1,37 @@
+# env gc and doctor find an install the registry does not record, and a
+# registry that cannot be parsed does not stop either.
+
+exec git init -b main src
+cd src
+exec git commit --allow-empty -m init
+cd ..
+exec git clone --bare src origin.git
+exec git-hop file://$WORK/origin.git hub
+
+cd hub
+mkdir deps/abc123/node_modules/left
+cp $WORK/index deps/abc123/node_modules/left/index
+cp $WORK/broken deps/.registry.json
+# as one left long ago, not one a run is making
+exec touch -t 202001010000 deps/abc123/node_modules/left/index deps/abc123/node_modules/left deps/abc123/node_modules
+
+# doctor counts it; neither command writes while it only reads
+exec git-hop doctor
+stderr 'registry.json is unreadable'
+stdout '1 orphaned dependencies'
+exec git-hop env gc --dry-run
+stdout 'abc123/node_modules  \(last used: unknown\)'
+exists deps/abc123/node_modules/left/index
+! exists deps/.registry.json.unreadable.1
+
+# collecting it sets the unreadable file aside and writes a new one
+exec git-hop env gc --no-prompt
+stdout 'Deleted 1 orphaned dependencies'
+! exists deps/abc123
+exists deps/.registry.json.unreadable.1
+grep '"entries"' deps/.registry.json
+
+-- index --
+x
+-- broken --
+{"entries": {"abc

@@ -86,14 +86,12 @@ silently cancelling.`,
 
 		output.Info("  Found %d worktree(s)", len(worktrees))
 
-		// An install an earlier release left in the old layout may be
-		// linked from another hub's worktree; gc checks all of them
-		// before removing one, and without them keeps it.
-		if _, scope, err := depsLinkScope(fs, hubPath); err != nil {
-			output.Warn("Cannot list every hub's worktrees, keeping old-layout dependencies: %v", err)
-		} else {
-			depsManager.SetLinkScope(scope)
-		}
+		// Other hubs can link into the store: theirs are looked through too,
+		// and an install an earlier release left in the old layout is
+		// removed only once that is so.
+		depsManager.SetLinkScopeLister(func() services.LinkScope {
+			return depsSharedScope(fs, hubPath, hopspacePath, hub.Config.Repo)
+		})
 
 		// Listed again when removing: a run may have added a worktree since.
 		depsManager.SetWorktreeLister(func() map[string]string { return gcWorktrees(fs, hubPath) })
@@ -143,7 +141,7 @@ silently cancelling.`,
 		for _, depsKey := range orphaned {
 			entry, exists := depsManager.Registry.Entries[depsKey]
 			var lastUsedStr string
-			if exists {
+			if exists && !entry.LastUsed.IsZero() {
 				duration := time.Since(entry.LastUsed)
 				if duration < 24*time.Hour {
 					lastUsedStr = "today"

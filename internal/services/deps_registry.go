@@ -1,8 +1,6 @@
 package services
 
 import (
-	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,6 +12,14 @@ import (
 // DepsRegistry manages the dependency registry for a repository
 type DepsRegistry struct {
 	Entries map[string]DepsEntry `json:"entries"`
+
+	// What Save needs to tell this run's changes from what was on disk:
+	// the entries as last read or written, and those deleted since.
+	base    map[string]DepsEntry
+	deleted map[string]bool
+	// unchecked is why the last RebuildFromWorktrees could not read a
+	// dependency folder.
+	unchecked error
 }
 
 // DepsEntry represents a single dependency installation
@@ -23,63 +29,6 @@ type DepsEntry struct {
 	UsedBy       []string  `json:"usedBy"`
 	LastUsed     time.Time `json:"lastUsed"`
 	InstalledAt  time.Time `json:"installedAt"`
-}
-
-// LoadRegistry loads the dependency registry for a repository
-func LoadRegistry(fs afero.Fs, repoPath string) (*DepsRegistry, error) {
-	registryPath := getRegistryPath(repoPath)
-
-	// Return empty registry if file doesn't exist
-	exists, err := afero.Exists(fs, registryPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check registry existence: %w", err)
-	}
-	if !exists {
-		return &DepsRegistry{
-			Entries: make(map[string]DepsEntry),
-		}, nil
-	}
-
-	// Read and parse registry
-	content, err := afero.ReadFile(fs, registryPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read registry: %w", err)
-	}
-
-	var registry DepsRegistry
-	if err := json.Unmarshal(content, &registry); err != nil {
-		return nil, fmt.Errorf("failed to parse registry: %w", err)
-	}
-
-	if registry.Entries == nil {
-		registry.Entries = make(map[string]DepsEntry)
-	}
-
-	return &registry, nil
-}
-
-// Save writes the registry to disk
-func (r *DepsRegistry) Save(fs afero.Fs, repoPath string) error {
-	registryPath := getRegistryPath(repoPath)
-
-	// Ensure parent directory exists
-	dir := filepath.Dir(registryPath)
-	if err := fs.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("failed to create registry directory: %w", err)
-	}
-
-	// Marshal registry
-	content, err := json.MarshalIndent(r, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal registry: %w", err)
-	}
-
-	// Write to file
-	if err := afero.WriteFile(fs, registryPath, content, 0644); err != nil {
-		return fmt.Errorf("failed to write registry: %w", err)
-	}
-
-	return nil
 }
 
 // AddUsage adds a branch to the usedBy list for a deps entry
@@ -135,32 +84,17 @@ func (r *DepsRegistry) RebuildFromWorktrees(fs afero.Fs, worktrees map[string]st
 		r.Entries[key] = entry
 	}
 
-	// Scan each worktree
+	// Record what the dependency folders actually link to, whatever the
+	// lockfiles say now: if one changes between GC runs, the old shared
+	// install must not be removed while a live link still points into it.
+	r.unchecked = nil
 	for branch, worktreePath := range worktrees {
-		// Detect package managers in this worktree
-		detectedPMs, err := detectAllPackageManagers(fs, worktreePath, pms)
-		if err != nil {
-			return fmt.Errorf("failed to detect package managers in %s: %w", worktreePath, err)
+		keys, err := linkedIn(fs, repoPath, worktreePath, pms)
+		if err != nil && r.unchecked == nil {
+			r.unchecked = err
 		}
-
-		// For each detected PM, record usage based on what the symlink actually points to.
-		// This is intentionally independent of the current lockfile hash: if a lockfile
-		// changes between GC runs, the old shared deps directory must not be removed while
-		// a live symlink still references it.
-		for _, pm := range detectedPMs {
-			symlinkPath := filepath.Join(worktreePath, pm.DepsDir)
-
-			if target, ok := readSymlink(fs, symlinkPath); ok {
-				if key, ok := depsKeyOf(repoPath, target, pm); ok {
-					r.AddUsage(key, branch)
-				}
-				continue
-			}
-			// A DepsDir linked entry by entry uses every install it
-			// links into.
-			for _, key := range entryLinkedKeys(fs, repoPath, symlinkPath, pm) {
-				r.AddUsage(key, branch)
-			}
+		for _, key := range keys {
+			r.AddUsage(key, branch)
 		}
 	}
 
@@ -196,6 +130,10 @@ func (r *DepsRegistry) UpdateEntryMetadata(depsKey, lockfileHash, lockfilePath s
 // DeleteEntry removes an entry from the registry
 func (r *DepsRegistry) DeleteEntry(depsKey string) {
 	delete(r.Entries, depsKey)
+	if r.deleted == nil {
+		r.deleted = map[string]bool{}
+	}
+	r.deleted[depsKey] = true
 }
 
 // getRegistryPath returns the path to the registry file

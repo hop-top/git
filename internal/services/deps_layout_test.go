@@ -260,7 +260,9 @@ func TestDepsLayout_GCOldLayoutInstallOnlyOnceUnlinked(t *testing.T) {
 	assert.NotContains(t, orphaned, old, "not collected without every hub's worktrees")
 	assert.DirExists(t, f.oldInstall)
 
-	dm.SetLinkScope([]string{otherHub})
+	dm.SetLinkScopeLister(func() services.LinkScope {
+		return services.LinkScope{Worktrees: []string{otherHub}, Complete: true}
+	})
 	orphaned, _, err = dm.GarbageCollect(worktrees, false)
 	require.NoError(t, err)
 	assert.NotContains(t, orphaned, old, "another hub still links it")

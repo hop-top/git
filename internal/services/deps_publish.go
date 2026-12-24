@@ -271,7 +271,7 @@ func (m *DepsManager) removeLeftovers(dest string) {
 	base := filepath.Base(dest)
 	for _, info := range infos {
 		name := info.Name()
-		if strings.HasPrefix(name, base+stagingSuffix) || strings.HasPrefix(name, base+retiredSuffix) {
+		if isLeftover(name, base) {
 			_ = m.fs.RemoveAll(filepath.Join(filepath.Dir(dest), name))
 		}
 	}

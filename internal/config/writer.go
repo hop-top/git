@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -26,6 +27,7 @@ type WriteOption func(*writeOptions)
 
 type writeOptions struct {
 	renames map[string]string // branches key on disk -> key in the config
+	mode    os.FileMode       // of the written file; 0 keeps the temp file's
 }
 
 // RenamedBranch tells the write that the config's branches[newBranch] is
@@ -49,6 +51,12 @@ func RenamedBranches(renames map[string]string) WriteOption {
 			RenamedBranch(oldBranch, newBranch)(o)
 		}
 	}
+}
+
+// WriteShared atomically writes v as JSON to path, readable by other users.
+// For files other packages model.
+func (w *Writer) WriteShared(path string, v any) error {
+	return w.writeConfig(path, v, func(o *writeOptions) { o.mode = 0o644 })
 }
 
 // WriteHubConfig writes the hub configuration
@@ -131,6 +139,12 @@ func (w *Writer) writeConfig(path string, config interface{}, opts ...WriteOptio
 
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("failed to close temp file: %w", err)
+	}
+
+	if o.mode != 0 {
+		if err := w.fs.Chmod(tmpPath, o.mode); err != nil {
+			return fmt.Errorf("failed to set the mode of the temp file: %w", err)
+		}
 	}
 
 	if err := w.fs.Rename(tmpPath, path); err != nil {

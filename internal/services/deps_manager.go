@@ -23,8 +23,8 @@ type DepsManager struct {
 	HopspaceConfig  *config.HopspaceConfig // For resolving install command overrides
 	fs              afero.Fs
 	trash           *Trash
-	linkScope       []string // see SetLinkScope
-	linkScopeSet    bool
+	listLinkScope   func() LinkScope         // see SetLinkScopeLister
+	listed          map[string]bool          // see addUnregistered
 	skipped         int                      // installs not run: see SetUpWorktree
 	busy            int                      // installs left to another run: see Busy
 	leftBusy        []Issue                  // see LeftBusy
@@ -197,15 +197,23 @@ func (m *DepsManager) EnsureDeps(worktreePath, branch string) error {
 	}
 
 	// For each detected PM, ensure deps are installed and symlinked
+	// Recorded manager by manager: one that fails, or a run killed during
+	// it, must not leave the installs before it unregistered. A save that
+	// fails keeps the changes for the next one, so only the last counts.
+	var saveErr error
 	for _, pm := range detectedPMs {
-		if err := m.ensurePMDeps(worktreePath, branch, pm); err != nil {
-			return fmt.Errorf("failed to ensure deps for %s: %w", pm.Name, err)
+		ensureErr := m.ensurePMDeps(worktreePath, branch, pm)
+		saveErr = m.saveRegistry()
+		if ensureErr != nil {
+			warnUnsaved(saveErr)
+			return fmt.Errorf("failed to ensure deps for %s: %w", pm.Name, ensureErr)
+		}
+		if saveErr != nil {
+			output.Warn("failed to save registry after %s: %v", pm.Name, saveErr)
 		}
 	}
-
-	// Save registry
-	if err := m.Registry.Save(m.fs, m.RepoPath); err != nil {
-		return fmt.Errorf("failed to save registry: %w", err)
+	if saveErr != nil {
+		return fmt.Errorf("failed to save registry: %w", saveErr)
 	}
 
 	return nil
@@ -574,6 +582,20 @@ func (m *DepsManager) Audit(worktrees map[string]string) ([]Issue, error) {
 // Fix repairs dependency issues
 func (m *DepsManager) Fix(issues []Issue, force bool) error {
 	m.unfixed, m.leftBusy, m.settled = nil, nil, nil
+	// The repairs made before one that fails are recorded too.
+	err := m.fix(issues)
+	saveErr := m.saveRegistry()
+	if err != nil {
+		warnUnsaved(saveErr)
+		return err
+	}
+	if saveErr != nil {
+		return fmt.Errorf("failed to save registry: %w", saveErr)
+	}
+	return nil
+}
+
+func (m *DepsManager) fix(issues []Issue) error {
 	for _, issue := range issues {
 		// Defence in depth: Audit already filters these out, but Fix is
 		// exported and may be handed an issue list assembled elsewhere or
@@ -633,11 +655,6 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 		}
 	}
 
-	// Save registry
-	if err := m.Registry.Save(m.fs, m.RepoPath); err != nil {
-		return fmt.Errorf("failed to save registry: %w", err)
-	}
-
 	return nil
 }
 
@@ -659,7 +676,8 @@ func (m *DepsManager) LeftBusy() []Issue { return m.leftBusy }
 // program.
 func (m *DepsManager) Unfixed() []Issue { return m.unfixed }
 
-// GarbageCollect removes orphaned dependencies.
+// GarbageCollect removes orphaned dependencies, those the registry does not
+// record included (addUnregistered).
 // worktrees is a map of branchName → worktreePath.
 //
 // An install another run is installing or linking is kept (Kept). Removal
@@ -668,7 +686,12 @@ func (m *DepsManager) Unfixed() []Issue { return m.unfixed }
 // worktrees was made.
 func (m *DepsManager) GarbageCollect(worktrees map[string]string, dryRun bool) ([]string, int64, error) {
 	m.kept = nil
+	walked := &oldLayoutWalk{}
 	if !dryRun {
+		if err := m.walkOldLayout(worktrees, walked); err != nil {
+			return nil, 0, err
+		}
+		onOldLayoutWalked(len(walked.roots))
 		unlock, err := m.lockStore("another git-hop run")
 		if err != nil {
 			return nil, 0, err
@@ -678,18 +701,48 @@ func (m *DepsManager) GarbageCollect(worktrees map[string]string, dryRun bool) (
 			worktrees = unionWorktrees(worktrees, m.listWorktrees())
 		}
 	}
+	// Listed before the use locks are asked: a run holds its lock from
+	// before the install is there, so one found here is being made by a
+	// run that holds it still, or has linked it since.
+	unregistered, err := m.addUnregistered()
+	if err != nil {
+		return nil, 0, err
+	}
+	var scope LinkScope
+	if m.listLinkScope != nil {
+		scope = m.listLinkScope()
+	}
 	// Asked before the links are looked for: a run lays its links, then
 	// releases its use lock, so one that finishes in between is seen
 	// linking. The other way round it would be seen as neither.
 	uses, usesErr := m.installUses()
-	orphaned, err := m.orphaned(worktrees)
+	orphaned, err := m.orphaned(worktrees, scope, walked)
 	if err != nil {
 		return nil, 0, err
 	}
+	linked, linkedErr := m.linkedElsewhere(worktrees, scope, slices.ContainsFunc(orphaned, isFlatDepsKey))
 	orphaned = slices.DeleteFunc(orphaned, func(key string) bool {
-		reason := uses[keyID(key)]
+		if linked[key] {
+			return true
+		}
+		reason := m.heldReason(key, uses)
 		if usesErr != nil {
 			reason = fmt.Sprintf("cannot tell whether a run is using it: %v", usesErr)
+		}
+		switch {
+		case reason != "":
+		case scope.Unread != "":
+			reason = scope.Unread
+		case linkedErr != nil:
+			reason = fmt.Sprintf("cannot tell whether a worktree links to it: %v", linkedErr)
+		case isFlatDepsKey(key) && walked.unread != nil:
+			reason = fmt.Sprintf("cannot tell whether a worktree links to it: %v", walked.unread)
+		case unregistered[key]:
+			reason = m.unrecordedReason(key)
+		}
+		// Listed and gone again, as a run's staging directory is.
+		if unregistered[key] && m.vanished(key) {
+			return true
 		}
 		if reason != "" {
 			m.kept = append(m.kept, KeptInstall{Key: key, Reason: reason})
@@ -708,16 +761,22 @@ func (m *DepsManager) GarbageCollect(worktrees map[string]string, dryRun bool) (
 	}
 
 	// Delete orphaned deps
+	var removeErr error
 	for _, depsKey := range orphaned {
 		if err := m.removeInstall(depsKey); err != nil {
-			return orphaned, totalSize, fmt.Errorf("failed to delete %s: %w", depsKey, err)
+			removeErr = fmt.Errorf("failed to delete %s: %w", depsKey, err)
+			break
 		}
 		m.Registry.DeleteEntry(depsKey)
 	}
 
-	// Save registry
-	if err := m.Registry.Save(m.fs, m.RepoPath); err != nil {
-		return orphaned, totalSize, fmt.Errorf("failed to save registry: %w", err)
+	saveErr := m.saveRegistry()
+	if removeErr != nil {
+		warnUnsaved(saveErr)
+		return orphaned, totalSize, removeErr
+	}
+	if saveErr != nil {
+		return orphaned, totalSize, fmt.Errorf("failed to save registry: %w", saveErr)
 	}
 
 	return orphaned, totalSize, nil

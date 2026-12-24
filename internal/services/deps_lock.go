@@ -41,8 +41,13 @@ import (
 // Lock order: <target>.lock, then store.lock, then the .use lock, then the
 // .make lock; store.lock is dropped before .make is taken, and env gc holds
 // store.lock and only probes the others. None of them is taken with a
-// registry, state or hopspace lock held, nor is one of those taken while
-// waiting for them.
+// state or hopspace lock held, nor is one of those taken while waiting for
+// them; doctor, moving a hopspace under its locks, only probes these.
+//
+// The registry lock (registry.lock, deps_registry_file.go) comes after all
+// of them and nothing is taken while it is held. env gc takes it holding
+// store.lock; a run recording its installs holds none of these, its .make
+// locks gone, so no run waiting for one can be waiting on it.
 
 const (
 	locksDir      = ".locks"
