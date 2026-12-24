@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"os"
 	"sort"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
 	"hop.top/git/internal/repoid"
-	"hop.top/git/internal/services"
 )
 
 // addFromFlag holds the --from CLI flag value.
@@ -131,7 +129,8 @@ whenever it has mise config, 'never' leaves mise alone; --mise-trust /
 
 add never deletes what it finds at the worktree path: a file or a
 non-empty directory there is refused, and an empty directory is reused,
-as 'git worktree add' does.
+as 'git worktree add' does. The one exception is what an interrupted
+checkout of the same branch left there, when it is nothing else.
 
 An add that is cut off (Ctrl-C, a kill, a power loss) removes nothing that
 is in the new worktree. It ends with the signal's status (130 for Ctrl-C,
@@ -281,10 +280,6 @@ will skip, each with its reason (built-in default, hop.add.copyIgnoredExclude,
 			EnvStart:      envStart,
 			RefreshRoots:  func() { refreshRootsCache(fs, hub, hubPath) },
 		})
-		var interrupted *interruptedError
-		if errors.As(err, &interrupted) {
-			os.Exit(services.SignalExitCode(interrupted.Signal))
-		}
 		if err != nil {
 			// Check if it's a state error
 			if stateErr, ok := err.(*hop.StateError); ok {

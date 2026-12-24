@@ -84,6 +84,10 @@ func (m *WorktreeManager) CreateWorktreeTransactional(hopspace *Hopspace, hubPat
 		return worktreePath, err
 	}
 
+	if err := m.clearCheckoutRemnant(hubPath, branch, worktreePath); err != nil {
+		return worktreePath, fmt.Errorf("failed to clear what an interrupted checkout left: %w", err)
+	}
+
 	// Step 3: Call existing CreateWorktree method to do the actual work
 	_, err := m.CreateWorktree(hopspace, hubPath, branch, locationPattern, org, repo, defaultBranch, startPoint)
 	if err != nil {

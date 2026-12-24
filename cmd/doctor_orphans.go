@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/afero"
@@ -54,14 +55,17 @@ func checkWorktreeState(fs afero.Fs, g git.GitInterface, hubPath string, opts do
 		r.unfixableIssue(doctorCheckWorktrees, hopspacePath, "failed to detect orphaned directories: %v", err)
 		return
 	}
-	if len(orphanedDirs) == 0 {
+	orphans := slices.DeleteFunc(validator.ClassifyOrphanedDirectories(hopspace, hubPath, orphanedDirs), func(dir hop.OrphanDir) bool {
+		return reportRunningAdd(dir, r)
+	})
+	if len(orphans) == 0 {
 		output.Info("No orphaned directories found")
 		return
 	}
 
-	output.Error("Found %d orphaned directories", len(orphanedDirs))
+	output.Error("Found %d orphaned directories", len(orphans))
 	removable := 0
-	for _, dir := range validator.ClassifyOrphanedDirectories(hopspace, hubPath, orphanedDirs) {
+	for _, dir := range orphans {
 		switch dir.Kind {
 		case hop.OrphanWorktree:
 			reportOrphanedWorktree(fs, g, hubPath, dir, r)
@@ -114,11 +118,30 @@ func reportOrphanedWorktree(fs afero.Fs, g git.GitInterface, hubPath string, dir
 		"orphaned directory holds a worktree git has registered (%s); record it with 'git hop repair' or remove it with 'git worktree remove'", wts)
 }
 
+// reportRunningAdd says of a directory that hop.json does not record yet that
+// an add is at work on it, a warning; it reports false when none is.
+func reportRunningAdd(dir hop.OrphanDir, r *doctorReport) bool {
+	paths := dir.Worktrees
+	if len(paths) == 0 {
+		paths = []string{dir.Path}
+	}
+	for _, path := range paths {
+		if !hop.AddRunning(path) {
+			return false
+		}
+	}
+	for _, path := range paths {
+		output.Warn("'git hop add' is still working on the worktree at %s", path)
+		r.record(doctorKindWarning, doctorCheckWorktrees, path, "'git hop add' is still working on the worktree")
+	}
+	return true
+}
+
 // reportUnfinishedAdd reports the worktree at path when an add of it has not
 // finished, and whether it did. Only add can finish it.
 func reportUnfinishedAdd(fs afero.Fs, g git.GitInterface, hubPath, path string, r *doctorReport) bool {
 	list, _ := g.WorktreeListPorcelain(hubPath)
-	notice := hop.UnfinishedAddNotice(fs, path, listedBranch(list, path))
+	notice := hop.UnfinishedAddNotice(fs, hubPath, path, listedBranch(list, path))
 	if notice == "" {
 		return false
 	}

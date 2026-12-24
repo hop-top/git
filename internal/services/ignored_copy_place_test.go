@@ -28,7 +28,7 @@ func TestCopyIgnored_FailedEntryIsNotPlaced(t *testing.T) {
 	}
 }
 
-// What a copy that was cut off left is removed by the next, never what only
+// What a copy that was cut off left is swept, never what only
 // has its name, and never copied from the worktree it is in.
 func TestCopyIgnored_StageLeftBehind(t *testing.T) {
 	left, users := stagePrefix+"1", stagePrefix+"mine"
@@ -42,6 +42,7 @@ func TestCopyIgnored_StageLeftBehind(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	SweepCopyStage(afero.NewOsFs(), dst)
 	if _, err := CopyIgnored(afero.NewOsFs(), git.New(), src, dst, IgnoredCopyOptions{}); err != nil {
 		t.Fatal(err)
 	}

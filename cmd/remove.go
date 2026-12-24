@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/spf13/afero"
@@ -132,7 +131,6 @@ $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/, and a hint says where.
 			}
 			recs, failed := runRemoveMerged(fs, g, cwd, force, noVerify, noPrompt, removeOptionsFor(cmd, cwd, deleteRemote))
 			emitRemoveResult(cmd, recs)
-			exitIfInterrupted(recs...)
 			if failed > 0 {
 				// Mirror single-target remove's exit convention: bubble
 				// up a non-zero status when any candidate was blocked or
@@ -231,7 +229,6 @@ $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/, and a hint says where.
 					output.Fatal("%s", err.Error())
 				}
 				emitRemoveResult(cmd, []removeRecord{rec.withTarget(checked)})
-				exitIfInterrupted(rec)
 				return
 			}
 		}
@@ -365,21 +362,13 @@ func updateCurrentToDefault(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPa
 func createDefaultOrDropCurrent(fs afero.Fs, hub *hop.Hub, hubPath string, create defaultWorktreeCreator) error {
 	defaultBranch := hub.Config.Repo.DefaultBranch
 	err := errors.New("no way to create it")
-	var interrupted *interruptedError // returned once the link is right
 	if create != nil {
-		err = create(hub, hubPath)
-		if errors.As(err, &interrupted) && interrupted.Finished {
-			err = nil
-		}
-		if err == nil {
+		if err = create(hub, hubPath); err == nil {
 			branchCfg, ok := hub.Config.Branches[defaultBranch]
 			if ok {
 				defaultPath := config.ResolveWorktreePath(branchCfg.Path, hubPath)
 				output.Info("Created worktree for default branch %q at %s and pointed 'current' at it", defaultBranch, defaultPath)
-				if err := hop.UpdateCurrentSymlink(fs, hubPath, defaultPath); err != nil || interrupted == nil {
-					return err
-				}
-				return interrupted
+				return hop.UpdateCurrentSymlink(fs, hubPath, defaultPath)
 			}
 			err = errors.New("it was not recorded in the hub")
 		}
@@ -389,9 +378,6 @@ func createDefaultOrDropCurrent(fs afero.Fs, hub *hop.Hub, hubPath string, creat
 		return err
 	}
 	output.Info("Removed 'current': it pointed at the removed worktree and default branch %q has no worktree", defaultBranch)
-	if interrupted != nil {
-		return interrupted
-	}
 	return nil
 }
 
@@ -596,9 +582,7 @@ func removeBranchWorktreeOpts(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hub
 	// Update current symlink to point back to defaultBranch worktree. Last,
 	// with the removal itself all recorded: making that worktree again can
 	// take long and be interrupted.
-	if err := updateCurrentToDefault(fs, g, hub, hubPath, newDefaultWorktreeCreator(fs, g)); errors.As(err, &rec.interrupted) {
-		output.Hint("interrupted; run 'git hop add %s' to finish the default branch's worktree", hub.Config.Repo.DefaultBranch)
-	} else if err != nil {
+	if err := updateCurrentToDefault(fs, g, hub, hubPath, newDefaultWorktreeCreator(fs, g)); err != nil {
 		output.Warn("Failed to update current symlink: %v", err)
 	}
 
@@ -772,8 +756,8 @@ func collectMergedCandidates(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubP
 			c.Skip, c.Reason = true, "currently inside this worktree"
 		case wt.Missing:
 			c.Skip, c.Reason = true, "worktree path missing; run 'git hop prune' first"
-		case hop.AddStageOf(fs, wt.Path) != hop.AddDone:
-			c.Skip, c.Reason = true, hop.UnfinishedAddNotice(fs, wt.Path, wt.Branch)
+		case hop.AddStageOf(fs, hubPath, wt.Path) != hop.AddDone:
+			c.Skip, c.Reason = true, hop.UnfinishedAddNotice(fs, hubPath, wt.Path, wt.Branch)
 		case wt.Detached:
 			c.Skip, c.Reason = true, "detached HEAD; no branch to compare with the default branch"
 		default:
@@ -809,7 +793,6 @@ func runRemoveMerged(fs afero.Fs, g git.GitInterface, cwd string, force, noVerif
 	// Snapshot the candidate list FIRST. We do not mutate the hub config
 	// during iteration; each removal is performed against the snapshot.
 	toRemove, preSkipped := collectMergedCandidates(fs, g, hub, hubPath, cwd, opts.Base)
-	sort.Slice(toRemove, func(i, j int) bool { return toRemove[i].Branch < toRemove[j].Branch })
 
 	// Surface pre-iteration skips (cwd-inside, missing path) up front so
 	// the user knows why something they expected to disappear didn't.
@@ -841,14 +824,7 @@ func runRemoveMerged(fs afero.Fs, g git.GitInterface, cwd string, force, noVerif
 
 	removed := 0
 	skippedReasons := []string{}
-	interrupted := false
 	for _, c := range toRemove {
-		if interrupted {
-			skippedReasons = append(skippedReasons, c.Branch+": interrupted")
-			output.Warn("Skipping %s: interrupted", c.Branch)
-			recs = append(recs, keptRemoveRecord(c, "interrupted"))
-			continue
-		}
 		// Re-check the gate per-candidate. The earlier collection only
 		// confirmed Merged=true; the gate also enforces the dirty-state
 		// rule when --no-verify isn't set.
@@ -873,23 +849,12 @@ func runRemoveMerged(fs afero.Fs, g git.GitInterface, cwd string, force, noVerif
 		}
 		recs = append(recs, rec.withTarget(c.Target))
 		removed++
-		interrupted = rec.interrupted != nil
 	}
 
 	output.Info("Removed %d, skipped %d (%d reasons)", removed, len(skippedReasons), len(skippedReasons))
 
 	sortRemoveRecords(recs)
 	return recs, len(skippedReasons)
-}
-
-// exitIfInterrupted ends the process as the signal that cut a removal short
-// would have, now that its result is out.
-func exitIfInterrupted(recs ...removeRecord) {
-	for _, rec := range recs {
-		if rec.interrupted != nil {
-			os.Exit(services.SignalExitCode(rec.interrupted.Signal))
-		}
-	}
 }
 
 // keptRemoveRecord is the record of a --merged candidate left in place,
@@ -955,7 +920,7 @@ func newDefaultWorktreeCreator(fs afero.Fs, g git.GitInterface) defaultWorktreeC
 		if err != nil {
 			return err
 		}
-		_, err = interruptibleAdd(addCreateParams{
+		_, err = createHopWorktree(context.Background(), addCreateParams{
 			FS:            fs,
 			Git:           g,
 			Docker:        docker.New(),

@@ -267,7 +267,7 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 
 	var placer *entryPlacer
 	if !opts.DryRun {
-		placer = newEntryPlacer(fs, dstWorktree)
+		placer = &entryPlacer{fs: fs, dst: dstWorktree}
 		defer placer.done()
 	}
 	for _, p := range plans {

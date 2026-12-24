@@ -6,14 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/afero"
 	"hop.top/git/internal/filelock"
 	"hop.top/git/internal/output"
-	"hop.top/git/internal/proc"
 	"hop.top/git/internal/state"
 )
 
@@ -26,7 +24,7 @@ import (
 //   - during the checkout, AddLockReason in git's own lock of the worktree,
 //     which `git worktree add --lock` sets before it writes a file. git
 //     before 2.33 cannot; a checkout killed there is not recognised;
-//   - from then on, the file addMark, which locks nothing.
+//   - from then on, the file addMark, which locks nothing and says the stage.
 
 // AddLockReason is the reason of the lock a worktree has during its checkout.
 const AddLockReason = "git hop add has not finished the checkout"
@@ -43,8 +41,9 @@ const (
 )
 
 // worktreeGitDir is git's directory for the linked worktree at path, "" when
-// it is none.
-func worktreeGitDir(fs afero.Fs, path string) string {
+// it is none. The one its .git file names is gone once the hub was moved, and
+// is then the one of that name in the hub.
+func worktreeGitDir(fs afero.Fs, hubPath, path string) string {
 	data, err := afero.ReadFile(fs, filepath.Join(path, ".git"))
 	if err != nil {
 		return ""
@@ -56,7 +55,13 @@ func worktreeGitDir(fs afero.Fs, path string) string {
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(path, dir)
 	}
-	return dir
+	id := filepath.Base(dir)
+	for _, dir := range []string{dir, filepath.Join(hubPath, "worktrees", id), filepath.Join(hubPath, ".git", "worktrees", id)} {
+		if there, _ := afero.DirExists(fs, dir); there {
+			return dir
+		}
+	}
+	return ""
 }
 
 func addLocked(fs afero.Fs, gitDir string) bool {
@@ -64,26 +69,32 @@ func addLocked(fs afero.Fs, gitDir string) bool {
 	return err == nil && strings.TrimSpace(string(reason)) == AddLockReason
 }
 
-// AddStageOf returns how far the add of the worktree at path got, whether or
-// not one is still at it (AddRunning). It only reads.
-func AddStageOf(fs afero.Fs, path string) AddStage {
-	dir := worktreeGitDir(fs, path)
+// markCheckout is what addMark says of a worktree whose checkout was killed,
+// once git's lock is off it.
+const markCheckout = "checkout\n"
+
+// AddStageOf returns how far the add of the worktree at path, of the hub at
+// hubPath, got, whether or not one is still at it (AddRunning). It only reads.
+func AddStageOf(fs afero.Fs, hubPath, path string) AddStage {
+	dir := worktreeGitDir(fs, hubPath, path)
 	if dir == "" {
 		return AddDone
 	}
-	if marked, _ := afero.Exists(fs, filepath.Join(dir, addMark)); marked {
+	switch mark, err := afero.ReadFile(fs, filepath.Join(dir, addMark)); {
+	case err == nil && string(mark) == markCheckout:
+		return AddCheckout
+	case err == nil:
 		return AddSetup
-	}
-	if addLocked(fs, dir) {
+	case addLocked(fs, dir):
 		return AddCheckout
 	}
 	return AddDone
 }
 
-// SetAddStage marks the worktree at path as at stage, which is AddSetup or
-// AddDone.
-func SetAddStage(fs afero.Fs, path string, stage AddStage) error {
-	dir := worktreeGitDir(fs, path)
+// SetAddStage marks the worktree at path as at stage, and takes the lock of
+// its checkout off it.
+func SetAddStage(fs afero.Fs, hubPath, path string, stage AddStage) error {
+	dir := worktreeGitDir(fs, hubPath, path)
 	if dir == "" {
 		return nil
 	}
@@ -94,7 +105,11 @@ func SetAddStage(fs afero.Fs, path string, stage AddStage) error {
 		}
 		return fs.Remove(mark)
 	}
-	if err := afero.WriteFile(fs, mark, nil, 0o644); err != nil {
+	says := ""
+	if stage == AddCheckout {
+		says = markCheckout
+	}
+	if err := afero.WriteFile(fs, mark, []byte(says), 0o644); err != nil {
 		return err
 	}
 	if addLocked(fs, dir) {
@@ -105,11 +120,11 @@ func SetAddStage(fs afero.Fs, path string, stage AddStage) error {
 
 // UnfinishedAddNotice says that the worktree at path, on branch, is not
 // finished and what finishes it; "" when it is.
-func UnfinishedAddNotice(fs afero.Fs, path, branch string) string {
+func UnfinishedAddNotice(fs afero.Fs, hubPath, path, branch string) string {
 	switch {
-	case AddStageOf(fs, path) == AddDone:
+	case AddStageOf(fs, hubPath, path) == AddDone:
 		return ""
-	case AddRunning(path) != nil:
+	case AddRunning(path):
 		return fmt.Sprintf("'git hop add' is still working on the worktree at %s", path)
 	case branch == "":
 		return fmt.Sprintf("an interrupted 'git hop add' left the worktree at %s unfinished; run it again to finish it", path)
@@ -121,26 +136,18 @@ func UnfinishedAddNotice(fs afero.Fs, path, branch string) string {
 // worktree.
 var ErrAddRunning = errors.New("another 'git hop add' is still working on it")
 
-// AddRun is one add's claim on a worktree path: a lock file, which notes the
-// command the add is waiting for. That command may outlive an add that is
-// killed, and counts as the add running; what it leaves behind, such as a
-// daemon, does not. The lock says nothing about the worktree being finished.
-type AddRun struct {
-	lock *filelock.Lock
-	stop func()
-}
-
-// addLockPath is the lock file of an add of the worktree at path.
+// addLockPath is the lock file of an add of the worktree at path. It is held
+// while the add runs, and says nothing about the worktree being finished.
 func addLockPath(path string) string {
 	sum := sha256.Sum256([]byte(state.ResolvePath(path)))
 	return filepath.Join(stateDir(), "adds", hex.EncodeToString(sum[:8])+".lock")
 }
 
-// BeginAdd claims path for an add; the error is ErrAddRunning. Where no lock
-// can be taken it warns and goes on without.
-func BeginAdd(fs afero.Fs, path string) (*AddRun, error) {
+// BeginAdd claims path for an add, until end; the error is ErrAddRunning.
+// Where no lock can be taken it warns and goes on without.
+func BeginAdd(fs afero.Fs, path string) (end func(), err error) {
 	if _, onDisk := fs.(*afero.OsFs); !onDisk {
-		return &AddRun{}, nil
+		return func() {}, nil
 	}
 	file := addLockPath(path)
 	sweepAddLocks(fs, filepath.Dir(file))
@@ -148,53 +155,19 @@ func BeginAdd(fs afero.Fs, path string) (*AddRun, error) {
 	ok, err := lock.TryAcquire()
 	if err != nil {
 		output.Warn("cannot lock %s (%v): do not add the same worktree twice at the same time", file, err)
-		return &AddRun{}, nil
+		return func() {}, nil
 	}
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrAddRunning, path)
 	}
-	if err := leftRunning(file, path); err != nil {
-		return nil, errors.Join(err, lock.Leave())
-	}
-	run := &AddRun{lock: lock}
-	run.stop = proc.Watch(func(id proc.ID) {
-		_ = lock.Note(fmt.Sprintf("%d %s %s", id.PID, id.Started, id.Name))
-	})
-	return run, nil
+	return func() { _ = lock.Release() }, nil
 }
 
-// End drops the claim. Calling it again does nothing.
-func (r *AddRun) End() error {
-	if r.lock == nil {
-		return nil
-	}
-	r.stop()
-	return r.lock.Release()
-}
-
-// AddRunning returns ErrAddRunning, saying more, while an add of the
-// worktree at path is under way, or a command that one that died was waiting
-// for. It only reads.
-func AddRunning(path string) error {
-	file := addLockPath(path)
-	if held, err := filelock.Probe(file); err == nil && held {
-		return fmt.Errorf("%w: %s", ErrAddRunning, path)
-	}
-	return leftRunning(file, path)
-}
-
-// leftRunning is the error for the command noted in file, if it still runs.
-func leftRunning(file, path string) error {
-	fields := strings.SplitN(filelock.ReadNote(file), " ", 3)
-	if len(fields) != 3 {
-		return nil
-	}
-	pid, err := strconv.Atoi(fields[0])
-	if err != nil || !proc.Alive(proc.ID{PID: pid, Started: fields[1]}) {
-		return nil
-	}
-	return fmt.Errorf("%w: %s\nhint: it was cut off, and its command '%s' (process %d) has not ended; wait for it, or end it with 'kill %d'",
-		ErrAddRunning, path, fields[2], pid, pid)
+// AddRunning reports whether an add of the worktree at path is under way. It
+// only reads.
+func AddRunning(path string) bool {
+	held, err := filelock.Probe(addLockPath(path))
+	return err == nil && held
 }
 
 // sweepAddLocks removes the lock files that adds which died left in dir an
@@ -204,13 +177,8 @@ func sweepAddLocks(fs afero.Fs, dir string) {
 	stale, _ := filelock.StaleFiles(fs, dir, isLock, time.Now().Add(-filelock.StaleTempAge))
 	for _, file := range stale {
 		lock := filelock.New(file)
-		if ok, err := lock.TryAcquire(); err != nil || !ok {
-			continue
+		if ok, err := lock.TryAcquire(); ok && err == nil {
+			_ = lock.Release()
 		}
-		if leftRunning(file, "") != nil {
-			_ = lock.Leave()
-			continue
-		}
-		_ = lock.Release()
 	}
 }

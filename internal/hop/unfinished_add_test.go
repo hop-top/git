@@ -15,35 +15,33 @@ import (
 func TestBeginAdd(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fs, path := afero.NewOsFs(), filepath.Join(t.TempDir(), "x")
-	file := addLockPath(path)
-	begin := func() *AddRun {
+	begin := func() func() {
 		t.Helper()
-		run, err := BeginAdd(fs, path)
+		end, err := BeginAdd(fs, path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return run
+		return end
 	}
 
-	run := begin()
-	if err := AddRunning(path); !errors.Is(err, ErrAddRunning) {
-		t.Errorf("under way: AddRunning = %v", err)
+	end := begin()
+	if !AddRunning(path) {
+		t.Error("not running while under way")
 	}
 	if _, err := BeginAdd(fs, path); !errors.Is(err, ErrAddRunning) {
 		t.Errorf("a second add: err = %v", err)
 	}
-	if err := errors.Join(run.End(), run.End()); err != nil {
-		t.Fatal(err)
-	}
-	if err := AddRunning(path); err != nil {
-		t.Errorf("ended: AddRunning = %v", err)
+	end()
+	end()
+	if AddRunning(path) {
+		t.Error("running once ended")
 	}
 
 	// Files that adds which died left go with a later add, once old.
-	old := filepath.Join(filepath.Dir(file), "old.lock")
-	recent := filepath.Join(filepath.Dir(file), "recent.lock")
+	dir := filepath.Dir(addLockPath(path))
+	old, recent := filepath.Join(dir, "old.lock"), filepath.Join(dir, "recent.lock")
 	for _, f := range []string{old, recent} {
-		if err := os.WriteFile(f, []byte("1 0 gone"), 0o644); err != nil {
+		if err := os.WriteFile(f, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,9 +49,7 @@ func TestBeginAdd(t *testing.T) {
 	if err := os.Chtimes(old, before, before); err != nil {
 		t.Fatal(err)
 	}
-	if err := begin().End(); err != nil {
-		t.Fatal(err)
-	}
+	begin()()
 	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the old lock file stays: %v", err)
 	}
@@ -75,13 +71,13 @@ func TestAddStage(t *testing.T) {
 	}
 	stage := func(path string, want AddStage) {
 		t.Helper()
-		if got := AddStageOf(fs, path); got != want {
+		if got := AddStageOf(fs, repo, path); got != want {
 			t.Errorf("stage of %s = %v, want %v", filepath.Base(path), got, want)
 		}
 	}
 	set := func(path string, to AddStage) {
 		t.Helper()
-		if err := SetAddStage(fs, path, to); err != nil {
+		if err := SetAddStage(fs, repo, path, to); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -92,6 +88,9 @@ func TestAddStage(t *testing.T) {
 	stage(x, AddCheckout)
 	set(x, AddSetup)
 	stage(x, AddSetup)
+	set(x, AddCheckout)
+	stage(x, AddCheckout)
+	set(x, AddSetup)
 	run("worktree", "move", x, y) // git refuses a locked one
 	stage(y, AddSetup)
 	run("worktree", "add", "-q", "--detach", x)
@@ -102,7 +101,7 @@ func TestAddStage(t *testing.T) {
 
 	run("worktree", "lock", "--reason", "mine", y)
 	set(y, AddSetup)
-	if reason, err := os.ReadFile(filepath.Join(worktreeGitDir(fs, y), "locked")); err != nil || string(reason) != "mine\n" {
+	if reason, err := os.ReadFile(filepath.Join(worktreeGitDir(fs, repo, y), "locked")); err != nil || string(reason) != "mine\n" {
 		t.Errorf("the user's lock: %q, %v", reason, err)
 	}
 	stage(repo, AddDone)

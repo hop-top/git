@@ -77,8 +77,7 @@ type addCreateResult struct {
 //
 // It may be cut off at any point, so the steps are ordered for that: the
 // worktree is marked unfinished from before its checkout until it is in
-// hop.json, and one marked so is finished instead of created. A signal that
-// one of the steps handles, or that cancels ctx, is an *interruptedError.
+// hop.json, and one marked so is finished instead of created.
 //
 // A refusal comes back as an error: *hop.StateError for a hub whose
 // state needs 'doctor --fix', *addCreateError for the rest. Warnings are
@@ -99,12 +98,12 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 		return addCreateResult{}, fail("Branch type detector failed: %v", err)
 	}
 
-	run, err := hop.BeginAdd(fs, worktreePath)
+	endAdd, err := hop.BeginAdd(fs, worktreePath)
 	if err != nil {
 		return addCreateResult{}, fail("Failed to create worktree: %v", err)
 	}
-	defer func() { _ = run.End() }()
-	stage := hop.AddStageOf(fs, worktreePath)
+	defer endAdd()
+	stage := hop.AddStageOf(fs, hubPath, worktreePath)
 	resume := stage != hop.AddDone
 	if resume {
 		if err := canResume(fs, g, hubPath, worktreePath, branch); err != nil {
@@ -148,7 +147,7 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 		}
 		return addCreateResult{}, fail("Failed to create worktree: %v", err)
 	}
-	if err := hop.SetAddStage(fs, worktreePath, hop.AddSetup); err != nil {
+	if err := hop.SetAddStage(fs, hubPath, worktreePath, hop.AddSetup); err != nil {
 		return addCreateResult{}, fail("Failed to mark the worktree unfinished: %v", err)
 	}
 
@@ -174,13 +173,11 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 	// Runs before the set-up below so any deps-managed path is still
 	// absent here and the symlink EnsureDeps creates lands on a clean
 	// name. Never fatal — see copyIgnoredIntoWorktree.
-	if sig := copyIgnoredIntoWorktree(fs, g, hub, p.HopspacePath, worktreePath, p.Start,
-		p.GlobalConfig, config.NewGitConfig(), p.CopyIgnored); sig != nil {
-		return addCreateResult{}, &interruptedError{Signal: sig}
+	if resume {
+		services.SweepCopyStage(fs, worktreePath)
 	}
-	if ctx.Err() != nil {
-		return addCreateResult{}, ctx.Err()
-	}
+	copyIgnoredIntoWorktree(fs, g, hub, p.HopspacePath, worktreePath, p.Start,
+		p.GlobalConfig, config.NewGitConfig(), p.CopyIgnored)
 
 	// Trust the new worktree's mise config when its source's is
 	// trusted and the same (mise.local.toml may have just been
@@ -189,12 +186,7 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 
 	// Opt-in: another worktree's Cargo build output, cloned copy-on-write,
 	// before the set-up and hooks that may build. Never fatal.
-	if sig := cloneCargoTarget(g, hub, worktreePath, forkSource(fs, p.Git, hub, p.Start), p.DefaultBranch, config.NewGitConfig()); sig != nil {
-		return addCreateResult{}, &interruptedError{Signal: sig}
-	}
-	if ctx.Err() != nil {
-		return addCreateResult{}, ctx.Err()
-	}
+	cloneCargoTarget(g, hub, worktreePath, forkSource(fs, p.Git, hub, p.Start), p.DefaultBranch, config.NewGitConfig())
 
 	// Environment and shared deps before post-worktree-add, so the hook
 	// finds .env, the compose override and linked deps. Never fatal.
@@ -218,16 +210,10 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 	if setup.Env != nil {
 		branchPorts = setup.Env.Ports
 	}
-	if ctx.Err() != nil {
-		return addCreateResult{}, ctx.Err()
-	}
 
 	// Execute post-worktree-add hook
 	if _, err := p.HookRunner.ExecuteHookWithDetector("post-worktree-add", worktreePath, p.RepoID, branch, detectorEnv); err != nil {
 		output.Warn("Hook post-worktree-add failed: %v", err)
-	}
-	if ctx.Err() != nil {
-		return addCreateResult{}, ctx.Err()
 	}
 
 	// Registration ends with hop.json: until the worktree is in it, the
@@ -257,12 +243,10 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 	if err := hopspace.RegisterBranch(hubPath, branch, worktreePath); err != nil {
 		return addCreateResult{}, fail("Failed to register branch in hopspace: %v", err)
 	}
-	if err := hop.SetAddStage(fs, worktreePath, hop.AddDone); err != nil {
+	if err := hop.SetAddStage(fs, hubPath, worktreePath, hop.AddDone); err != nil {
 		output.Warn("Failed to mark the worktree finished: %v", err)
 	}
-	if err := run.End(); err != nil {
-		output.Warn("Failed to release the add's lock: %v", err)
-	}
+	endAdd()
 
 	// The worktree set just grew. Restate it for the shell integration
 	// so a plain cd into the new worktree is detected -- without this

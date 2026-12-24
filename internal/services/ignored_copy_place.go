@@ -24,9 +24,9 @@ type entryPlacer struct {
 	stage string // made by the first entry
 }
 
-// newEntryPlacer returns the placer for the worktree at dst, once what a run
-// that died left there is removed.
-func newEntryPlacer(fs afero.Fs, dst string) *entryPlacer {
+// SweepCopyStage removes what a copy into the worktree at dst that was killed
+// left there.
+func SweepCopyStage(fs afero.Fs, dst string) {
 	left, _ := afero.Glob(fs, filepath.Join(dst, stagePrefix+"*"))
 	for _, dir := range left {
 		if hidden, err := afero.ReadFile(fs, filepath.Join(dir, ".gitignore")); err == nil && string(hidden) == stageIgnore {
@@ -35,7 +35,6 @@ func newEntryPlacer(fs afero.Fs, dst string) *entryPlacer {
 			_ = fs.Remove(dir) // only an empty one goes
 		}
 	}
-	return &entryPlacer{fs: fs, dst: dst}
 }
 
 // place copies n from the worktree at src. Nothing of an entry that fails is

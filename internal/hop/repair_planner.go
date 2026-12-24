@@ -101,7 +101,7 @@ func (p *Planner) Build(hubPath string, pathspec []string) (*Plan, error) {
 		if pathFilter.matches("", regPath) {
 			// Recorded or not, only add can finish it: recording it here
 			// would pass it off as done.
-			if notice := UnfinishedAddNotice(p.fs, regPath, checkedOut[regPath]); notice != "" {
+			if notice := UnfinishedAddNotice(p.fs, hubPath, regPath, checkedOut[regPath]); notice != "" {
 				plan.Warnings = append(plan.Warnings, notice)
 				continue
 			}

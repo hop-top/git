@@ -32,7 +32,9 @@ import (
 func removeWorktreeFiles(fs afero.Fs, g git.GitInterface, basePath, path string) error {
 	basePath, registered := worktreeRemovalBase(g, basePath, path)
 	if registered {
-		unlockUnfinished(g, basePath, path)
+		if err := unlockForRemoval(fs, g, basePath, path); err != nil {
+			return gitRefusedRemoval(path, err)
+		}
 		if err := g.WorktreeRemove(basePath, path, true); err != nil {
 			return gitRefusedRemoval(path, err)
 		}

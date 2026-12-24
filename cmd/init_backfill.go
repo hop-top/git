@@ -71,7 +71,7 @@ func backfillHubConfigIfMissing(fs afero.Fs, g git.GitInterface, hubPath string)
 		if w.Bare || w.Detached || w.Branch == "" {
 			continue
 		}
-		if notice := hop.UnfinishedAddNotice(fs, w.Path, w.Branch); notice != "" {
+		if notice := hop.UnfinishedAddNotice(fs, hubPath, w.Path, w.Branch); notice != "" {
 			output.Warn("%s", notice)
 			continue
 		}

@@ -49,10 +49,10 @@ var addHooks = []string{"pre-worktree-add", "post-worktree-add"}
 func previewAdd(g git.GitInterface, wm *hop.WorktreeManager, hookRunner *hooks.Runner, p addPlan) addResult {
 	// Probed first: the result reports the branch as it is before the add.
 	res := previewAddResult(g, p)
-	if err := hop.AddRunning(p.worktreePath); err != nil {
-		refusePreview(p, err)
+	if hop.AddRunning(p.worktreePath) {
+		refusePreview(p, fmt.Errorf("%w: %s", hop.ErrAddRunning, p.worktreePath))
 	}
-	resume := hop.AddStageOf(p.fs, p.worktreePath) != hop.AddDone
+	resume := hop.AddStageOf(p.fs, p.hubPath, p.worktreePath) != hop.AddDone
 	if !resume {
 		previewRefusals(wm, p)
 	} else if err := canResume(p.fs, g, p.hubPath, p.worktreePath, p.branch); err != nil {

@@ -16,7 +16,8 @@ import (
 //   - branch is checked out in another worktree;
 //   - something else occupies worktreePath: a file, or a directory that
 //     is not empty. Like `git worktree add`, an empty directory is
-//     reused; nothing at worktreePath is ever deleted.
+//     reused, and so is what an interrupted checkout of branch left
+//     (checkoutRemnant); nothing else at worktreePath is ever deleted.
 func (m *WorktreeManager) CheckAdd(hopspace *Hopspace, hubPath, branch, worktreePath string) error {
 	if err := checkBranchName(m, branch); err != nil {
 		return err
@@ -34,6 +35,9 @@ func (m *WorktreeManager) CheckAdd(hopspace *Hopspace, hubPath, branch, worktree
 		return err
 	}
 	if occupied(m.fs, worktreePath) {
+		if _, ok := m.checkoutRemnant(hubPath, branch, worktreePath); ok {
+			return nil
+		}
 		return fmt.Errorf("'%s' already exists and is not an empty directory\n"+
 			"hint: move it away, or add another branch or set another hop.worktreeLocation", worktreePath)
 	}

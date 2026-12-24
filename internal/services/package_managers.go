@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/afero"
 	"hop.top/git/internal/config"
-	"hop.top/git/internal/proc"
 )
 
 // isVendorGitIgnored reports whether vendor/ is explicitly listed in
@@ -170,7 +169,7 @@ func (pm *PackageManager) Install(targetDir string, worktreePath string) error {
 
 		cmd := exec.Command("sh", "-c", goCmd)
 		cmd.Dir = worktreePath
-		if err := proc.Run(cmd); err != nil {
+		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("failed to run go install command: %w", err)
 		}
 		return nil
@@ -184,7 +183,7 @@ func (pm *PackageManager) Install(targetDir string, worktreePath string) error {
 	// For other package managers, run install command
 	cmd := exec.Command(pm.InstallCmd[0], pm.InstallCmd[1:]...)
 	cmd.Dir = worktreePath
-	if err := proc.Run(cmd); err != nil {
+	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("failed to run install command for %s: %w", pm.Name, err)
 	}
 

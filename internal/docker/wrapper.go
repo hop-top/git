@@ -9,8 +9,6 @@ import (
 	"strings"
 
 	"github.com/spf13/afero"
-
-	"hop.top/git/internal/proc"
 )
 
 // Docker wraps docker command execution
@@ -45,7 +43,7 @@ func (r *RealRunner) RunInDir(dir string, cmd string, args ...string) (string, e
 	c.Stdout = &stdout
 	c.Stderr = &stderr
 
-	err := proc.Run(c)
+	err := c.Run()
 	if err != nil {
 		return stdout.String(), fmt.Errorf("docker command failed: %s %v: %s (stderr: %s)", cmd, args, err, stderr.String())
 	}

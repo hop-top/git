@@ -2,11 +2,12 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
+	slashpath "path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/afero"
@@ -15,7 +16,6 @@ import (
 	"hop.top/git/internal/git"
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
-	"hop.top/git/internal/proc"
 	"hop.top/git/internal/services"
 	"hop.top/git/internal/state"
 )
@@ -24,31 +24,6 @@ import (
 // as it is: a hook or the user may have put files in it. The next add of the
 // same branch finds it marked unfinished (hop.AddStageOf) and runs the steps
 // after the checkout again, each of which leaves what is already done alone.
-
-// interruptedError is an add ended by a signal, for the caller to end the
-// process with. Finished says that the worktree was done by then.
-type interruptedError struct {
-	Signal   os.Signal
-	Finished bool
-}
-
-func (e *interruptedError) Error() string { return "interrupted: " + e.Signal.String() }
-
-// interruptibleAdd is createHopWorktree for a caller with work left after it:
-// a signal ends it between two steps, once the command it waits for has been
-// told to end, and comes back as an *interruptedError.
-func interruptibleAdd(p addCreateParams) (addCreateResult, error) {
-	var res addCreateResult
-	var err error
-	sig := services.Interruptible(func(ctx context.Context) {
-		defer context.AfterFunc(ctx, proc.Stop)()
-		res, err = createHopWorktree(ctx, p)
-	})
-	if sig != nil {
-		return res, &interruptedError{Signal: sig, Finished: err == nil}
-	}
-	return res, err
-}
 
 // canResume returns why an add of branch cannot go on with the unfinished
 // worktree at path: it must be on branch, or on a detached HEAD when git flow
@@ -89,11 +64,11 @@ func gitflowWouldStart(fs afero.Fs, g git.GitInterface, hubPath, branch string) 
 // leftByAdd reports whether reason is that of git's lock of the worktree at
 // path because an add was killed during its checkout.
 func leftByAdd(reason, path string) bool {
-	return reason == hop.AddLockReason && hop.AddRunning(path) == nil
+	return reason == hop.AddLockReason && !hop.AddRunning(path)
 }
 
-// unlockUnfinished drops git's lock of the worktree at path when a killed
-// checkout left it there, so that git takes the worktree for any other.
+// unlockUnfinished drops git's lock of the worktree at path, whose folder is
+// gone, when a killed checkout left it there.
 func unlockUnfinished(g git.GitInterface, gitDir, path string) {
 	if reason, locked := gitWorktreeLock(g, gitDir, path); !locked || !leftByAdd(reason, path) {
 		return
@@ -101,6 +76,19 @@ func unlockUnfinished(g git.GitInterface, gitDir, path string) {
 	if _, err := g.RunInDir(gitDir, "git", "worktree", "unlock", path); err != nil {
 		output.Warn("could not unlock the unfinished worktree at %s: %v", path, err)
 	}
+}
+
+// unlockForRemoval drops git's lock of the worktree at path when a killed
+// checkout left it there. The worktree stays marked, for a removal that fails.
+func unlockForRemoval(fs afero.Fs, g git.GitInterface, gitDir, path string) error {
+	if reason, locked := gitWorktreeLock(g, gitDir, path); !locked || !leftByAdd(reason, path) {
+		return nil
+	}
+	if there, _ := afero.DirExists(fs, path); !there {
+		unlockUnfinished(g, gitDir, path)
+		return nil
+	}
+	return hop.SetAddStage(fs, gitDir, path, hop.AddCheckout)
 }
 
 // resumeWorktree makes the unfinished worktree at p.WorktreePath what a
@@ -147,10 +135,13 @@ func checkResumeStart(wm *hop.WorktreeManager, hopspace *hop.Hopspace, hubPath, 
 
 // finishCheckout completes a checkout that was killed. git writes the index
 // last, so there is none then, or only what the user has staged since. Only
-// missing files are written.
+// missing files are written, and nothing staged is changed.
 func finishCheckout(fs afero.Fs, g git.GitInterface, path string) error {
 	gitDir, err := g.RunInDir(path, "git", "rev-parse", "--absolute-git-dir")
 	if err != nil {
+		return err
+	}
+	if err := checkoutEnded(fs, g, gitDir, path); err != nil {
 		return err
 	}
 	indexed, err := afero.Exists(fs, filepath.Join(gitDir, "index"))
@@ -158,19 +149,12 @@ func finishCheckout(fs afero.Fs, g git.GitInterface, path string) error {
 		return err
 	}
 	if indexed {
-		// Add the branch's files to what is staged. It fails when a file
-		// staged differs from the branch's: that one is unstaged below.
-		var none string
-		if none, err = g.RunInDir(path, "git", "mktree"); err == nil {
-			_, err = g.RunInDir(path, "git", "read-tree", "-m", none, "HEAD")
-		}
-	} else if err := fs.Remove(filepath.Join(gitDir, "index.lock")); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		err = addToIndex(g, path)
+	} else if err = fs.Remove(filepath.Join(gitDir, "index.lock")); err == nil || errors.Is(err, os.ErrNotExist) {
+		_, err = g.RunInDir(path, "git", "reset", "--quiet")
 	}
-	if !indexed || err != nil {
-		if _, err := g.RunInDir(path, "git", "reset", "--quiet"); err != nil {
-			return err
-		}
+	if err != nil {
+		return err
 	}
 	// It fails for the files that are there, which it leaves alone.
 	_, checkoutErr := g.RunInDir(path, "git", "checkout-index", "--all", "--quiet")
@@ -184,6 +168,84 @@ func finishCheckout(fs afero.Fs, g git.GitInterface, path string) error {
 	if changed, err := listFiles(g, path, "diff", "--name-only"); err == nil && len(changed) > 0 {
 		output.Warn("the checkout was cut off, and files differ from the branch, maybe incomplete: %s", someFiles(changed))
 		output.Hint("'git -C %s checkout -- <file>' restores one", path)
+	}
+	return nil
+}
+
+// addToIndex adds the branch's files that the index of a killed checkout
+// lacks. It leaves out, and names, those staged as deleted and those in the
+// way of a file staged.
+func addToIndex(g git.GitInterface, path string) error {
+	lacks, err := listFiles(g, path, "diff", "--cached", "--no-renames", "--name-only", "--diff-filter=D")
+	if err != nil || len(lacks) == 0 {
+		return err
+	}
+	// `git add` stages files that are there. An entry without its file means
+	// that the index was read from the branch since, and that what it lacks
+	// was taken out of it.
+	if gone, err := listFiles(g, path, "ls-files", "--deleted"); err != nil {
+		return err
+	} else if len(gone) > 0 {
+		output.Warn("staged as deleted, and left so: %s", someFiles(lacks))
+		return nil
+	}
+	entries, err := listFiles(g, path, "ls-files")
+	if err != nil {
+		return err
+	}
+	files, folders := map[string]bool{}, map[string]bool{}
+	for _, file := range entries {
+		files[file] = true
+		for dir := slashpath.Dir(file); dir != "."; dir = slashpath.Dir(dir) {
+			folders[dir] = true
+		}
+	}
+	var add, blocked []string
+	for _, file := range lacks {
+		clash := folders[file]
+		for dir := slashpath.Dir(file); dir != "."; dir = slashpath.Dir(dir) {
+			clash = clash || files[dir]
+		}
+		if clash {
+			blocked = append(blocked, file)
+		} else {
+			add = append(add, file)
+		}
+	}
+	for some := range slices.Chunk(add, 200) {
+		args := append([]string{"--literal-pathspecs", "reset", "--quiet", "HEAD", "--"}, some...)
+		if _, err := g.RunInDir(path, "git", args...); err != nil {
+			return err
+		}
+	}
+	if len(add) > 0 {
+		output.Warn("the checkout was cut off before these files were in the index, and they are now: %s", someFiles(add))
+	}
+	if len(blocked) > 0 {
+		output.Warn("not checked out, for the files staged in their place: %s", someFiles(blocked))
+	}
+	return nil
+}
+
+// checkoutEnded refuses to go on while the git that an add started for the
+// worktree at path outlives it: that git deletes the worktree in the end, when
+// it cannot tell git-hop that it is done. Its command line names the lock's
+// reason.
+func checkoutEnded(fs afero.Fs, g git.GitInterface, gitDir, path string) error {
+	list, err := g.Run("ps", "-A", "-ww", "-o", "args=")
+	if err != nil {
+		lock := filepath.Join(gitDir, "index.lock")
+		if locked, _ := afero.Exists(fs, lock); locked {
+			return fmt.Errorf("cannot tell whether git is still checking out '%s' (%v)\n"+
+				"hint: once none is, delete '%s' and try again", path, err, lock)
+		}
+		return nil
+	}
+	for line := range strings.Lines(list) {
+		names := func(arg string) bool { return filepath.IsAbs(arg) && state.SamePath(arg, path) }
+		if strings.Contains(line, hop.AddLockReason) && (strings.Contains(line, " "+path+" ") || slices.ContainsFunc(strings.Fields(line), names)) {
+			return fmt.Errorf("git is still checking out '%s' for an add that was killed; try again once it has ended", path)
+		}
 	}
 	return nil
 }
@@ -216,8 +278,11 @@ func keepEnvFile(fs afero.Fs, d *docker.Docker, t services.EnvTarget, source str
 	} else if err != nil {
 		return err
 	}
-	if copied, err := afero.ReadFile(fs, filepath.Join(source, ".env")); err == nil && bytes.Equal(copied, data) {
-		return nil
+	// The source may be the unfinished worktree itself, or unknown.
+	if source != "" && !state.SamePath(source, t.Root) {
+		if copied, err := afero.ReadFile(fs, filepath.Join(source, ".env")); err == nil && bytes.Equal(copied, data) {
+			return nil
+		}
 	}
 	written := recordedEnvLines(fs, t)
 	own := false
