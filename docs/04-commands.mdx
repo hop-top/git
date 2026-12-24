@@ -776,6 +776,12 @@ one missing from either still counts. A kept hopspace loses the removed
 hub's entries: its worktrees' records in `hop.json` and their ports and
 volumes.
 
+A symlink to the removed hub's directory is that hub too: what was
+recorded under it goes with the hub. A symlink to another hub is that
+other hub. When the path given to `remove` is itself a symlink, the
+worktrees and the link go, and the hub directory it leads to stays and
+still counts as a hub that uses the hopspace.
+
 It is also kept when it cannot be told whether another hub uses it. The
 line naming the hopspace says which hub or file that is, and the hub
 given to `remove` is removed all the same:
@@ -801,14 +807,21 @@ The `hint:` says what to do with a kept hopspace:
 
 | Kept because | `hint:` |
 |---|---|
-| Another hub uses it, or `state.json` cannot be read (repair it) | It goes with the last hub that uses it |
+| Another hub uses it, and nothing else is in doubt, or `state.json` cannot be read (repair it) | It goes with the last hub that uses it |
+| Another hub uses it, and one of the reasons above holds too | Which one; while it holds, removing the last hub that uses the hopspace keeps it too |
 | Any other reason | Delete it by hand once no worktree links into it, and, when it holds volume data, that data is not needed |
 
-For a hub that is gone and was deleted rather than moved, forget it
-first: [`git hop prune`](#git-hop-prune) for one `state.json` records,
-from another hub of the repository or with `--all`;
-[`git hop doctor --fix`](#git-hop-doctor), from another hub, for one it
-does not. Neither deletes the hopspace itself.
+For a hub that is gone and was deleted rather than moved, the hint names
+what forgets it, when something can:
+
+- One `state.json` records: [`git hop prune`](#git-hop-prune) from
+  another hub of the repository or with `--all`; `git hop prune --all`
+  when no other hub of it is left.
+- One it does not: [`git hop doctor --fix`](#git-hop-doctor) from another
+  hub that uses the hopspace. With none left, nothing forgets it.
+
+Neither command deletes the hopspace itself, and no command does once no
+hub is left: delete it by hand.
 
 `--dry-run` says whether the hopspace would be kept or deleted, and
 why, and how many of the hub's `hop.json` records a kept one would lose.
