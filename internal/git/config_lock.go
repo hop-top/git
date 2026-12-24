@@ -3,6 +3,7 @@ package git
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -43,10 +44,11 @@ var (
 	configLockWait = 30 * time.Second
 )
 
-// abandoned holds the git directories whose config.lock this run has waited
-// for in vain. It does not wait for one twice: removing many branches would
-// take that wait for each.
-var abandoned sync.Map
+// abandoned holds, by git common directory, the config.lock this run has
+// waited for in vain. It does not wait for that file twice: removing many
+// branches would take that wait for each. A lock taken later is another
+// file, and waited for.
+var abandoned sync.Map // string to fs.FileInfo
 
 // onConfigPause runs before each pause between two tries of a write, and
 // onConfigWait once as a wait for config.lock starts. Tests replace them.
@@ -55,14 +57,37 @@ var (
 	onConfigWait  = func() {}
 )
 
+// lockInfo is the config.lock of common, nil when there is none.
+func lockInfo(common string) fs.FileInfo {
+	if common == "" {
+		return nil
+	}
+	info, err := os.Lstat(filepath.Join(common, "config.lock"))
+	if err != nil {
+		return nil
+	}
+	return info
+}
+
+// gaveUp reports whether the config.lock there is the one this run has
+// waited for in vain, and forgets that one once it is seen to be gone.
 func gaveUp(common string) bool {
-	_, ok := abandoned.Load(common)
-	return ok
+	was, ok := abandoned.Load(common)
+	if !ok {
+		return false
+	}
+	old, now := was.(fs.FileInfo), lockInfo(common)
+	// The time too: a file system may give a new file the old one's number.
+	if now != nil && os.SameFile(old, now) && old.ModTime().Equal(now.ModTime()) {
+		return true
+	}
+	abandoned.Delete(common)
+	return false
 }
 
 func giveUp(common string) error {
-	if common != "" {
-		abandoned.Store(common, true)
+	if info := lockInfo(common); info != nil {
+		abandoned.Store(common, info)
 	}
 	return configLockedError(common)
 }
@@ -72,17 +97,36 @@ func giveUp(common string) error {
 // again while git cannot lock the config. write must therefore be safe to
 // run again after failing that way, and its error must hold git's stderr.
 func WriteConfig(r CommandRunner, dir string, write func() error) error {
-	common := commonDir(r, dir)
-	deadline := time.Now().Add(configRetry)
-	if gaveUp(common) {
-		deadline = time.Now()
-	}
+	return writeConfig(commonDir(r, dir), nil, write)
+}
+
+// writeConfig is WriteConfig for a write that must not even start while
+// config.lock is there: blocked, asked only then and under the hub's lock,
+// says whether this is such a time.
+func writeConfig(common string, blocked func() bool, write func() error) error {
+	var deadline time.Time // of the wait, from the first refusal
 	for pause := 10 * time.Millisecond; ; pause = min(pause*2, 200*time.Millisecond) {
-		err := underConfigLock(common, write)
-		if !isConfigLocked(err) {
+		waiting := false
+		err := underConfigLock(common, func() error {
+			if waiting = blocked != nil && lockInfo(common) != nil && blocked(); waiting {
+				return nil
+			}
+			return write()
+		})
+		if err == nil && !waiting {
+			abandoned.Delete(common)
+			return nil
+		}
+		if err != nil && !isConfigLocked(err) {
 			return err
 		}
-		if !time.Now().Before(deadline) {
+		switch {
+		case gaveUp(common):
+			return configLockedError(common)
+		case deadline.IsZero():
+			deadline = time.Now().Add(configRetry)
+			onConfigWait()
+		case !time.Now().Before(deadline):
 			return giveUp(common)
 		}
 		onConfigPause()
@@ -151,7 +195,7 @@ func isConfigLocked(err error) bool {
 
 func configLockedError(common string) error {
 	config := filepath.Join(common, "config")
-	return fmt.Errorf("%w %s: %s.lock stayed for %s\n"+
+	return fmt.Errorf("%w %s: %s.lock was in the way for %s\n"+
 		"hint: another git command is writing the config, or one died; once none is, delete '%s.lock'",
 		ErrConfigLocked, config, config, configRetry, config)
 }
@@ -163,11 +207,7 @@ func awaitConfig(common string) error {
 	if common == "" {
 		return nil
 	}
-	lock := filepath.Join(common, "config.lock")
-	there := func() bool {
-		_, err := os.Lstat(lock)
-		return err == nil
-	}
+	there := func() bool { return lockInfo(common) != nil }
 	if !there() {
 		abandoned.Delete(common)
 		return nil
