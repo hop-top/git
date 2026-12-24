@@ -250,6 +250,9 @@ func checkDependencies(fs afero.Fs, hubPath string, opts doctorOpts, r *doctorRe
 		case services.IssueSupersededLink:
 			msg = fmt.Sprintf("%s links to shared install %s from %s, which another lockfile supersedes; --fix removes the links", issue.PM.DepsDir, issue.TargetName(), issue.PM.LockFiles[0])
 			output.Error("  %s: %s", issue.Branch, msg)
+		case services.IssueSharedBuildDir:
+			msg = fmt.Sprintf("%s is a link to %s: worktrees linked there build into one folder", issue.PM.DepsDir, issue.SymlinkTarget)
+			output.Error("  %s: %s", issue.Branch, msg)
 		case services.IssueDamagedInstall:
 			msg = fmt.Sprintf("shared install %s is missing entries (emptied through a link, e.g. by npm ci); every worktree linked to it is broken", issue.TargetName())
 			output.Error("  %s: %s", issue.Branch, msg)

@@ -241,6 +241,11 @@ func (m *DepsManager) ensurePMDeps(worktreePath, branch string, pm PackageManage
 	// Resolve install command with hierarchy (branch > repo > global)
 	resolvedPM := ResolveInstallCmd(pm, m.HopspaceConfig, branch)
 
+	if isCargoBuildDir(*resolvedPM) {
+		runCargoFetch(*resolvedPM, worktreePath)
+		return nil
+	}
+
 	hash, err := resolvedPM.HashLockfile(m.fs, lockfilePath)
 	if err != nil {
 		return fmt.Errorf("failed to hash lockfile: %w", err)
@@ -600,7 +605,13 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 		// by an older audit. Creating vendor/ in a repo that gitignores it
 		// is the exact harm this fix exists to prevent, so re-check here
 		// rather than trust the caller.
-		if skipGoVendor(m.fs, issue.PM, issue.WorktreePath) {
+		if issue.Type == IssueSharedBuildDir {
+			if err := m.unlinkBuildDir(issue); err != nil {
+				return err
+			}
+			continue
+		}
+		if skipGoVendor(m.fs, issue.PM, issue.WorktreePath) || isCargoBuildDir(issue.PM) {
 			continue
 		}
 

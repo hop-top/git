@@ -18,6 +18,9 @@ func (m *DepsManager) auditDeps(branch, worktreePath string, pm PackageManager) 
 	if skipGoVendor(m.fs, pm, worktreePath) || pm.skipReason != "" {
 		return Issue{}, false
 	}
+	if isCargoBuildDir(pm) {
+		return m.auditCargoTarget(branch, worktreePath, pm)
+	}
 	lockfilePath, err := pm.FindLockfile(m.fs, worktreePath)
 	if err != nil {
 		return Issue{}, false
