@@ -96,13 +96,12 @@ func removedHubAt(fs afero.Fs, st *state.State, hub *hop.Hub, hubPath string) re
 	}
 	own := ownWorktrees(fs, hub, hubPath)
 	for _, e := range entries {
-		// Under a path that never led elsewhere, or naming no worktree,
-		// it is this hub's.
-		if !r.is(e.hub) || !throughLink(e.hub) || e.worktree == "" {
+		// Under a path that never led elsewhere it is this hub's.
+		if !r.is(e.hub) || !throughLink(e.hub) {
 			continue
 		}
 		// So is a worktree that is nowhere, by a path that says where it
-		// was: it is evidence of no other hub.
+		// was, and an entry naming none: evidence of no other hub.
 		if _, err := fs.Stat(e.worktree); errors.Is(err, os.ErrNotExist) && !throughLink(e.worktree) {
 			continue
 		}
