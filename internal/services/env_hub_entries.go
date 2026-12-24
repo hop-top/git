@@ -41,6 +41,18 @@ func DropHubEnvEntries(fs afero.Fs, hopspacePath, hubPath string) ([]EnvEntry, e
 	return dropEnvEntries(fs, hopspacePath, ofHub(hubPath))
 }
 
+// DropEnvEntriesWhere is DropHubEnvEntries for the entries of recorded
+// hubs that of selects, by hub and worktree as recorded.
+func DropEnvEntriesWhere(fs afero.Fs, hopspacePath string, of func(hub, worktree string) bool) ([]EnvEntry, error) {
+	return dropEnvEntries(fs, hopspacePath, func(key string, e config.BranchPorts) bool {
+		worktree := e.Worktree
+		if worktree == "" && filepath.IsAbs(key) {
+			worktree = key
+		}
+		return e.Hub != "" && of(e.Hub, worktree)
+	})
+}
+
 // ofHub selects the entries naming the hub at hubPath as theirs. An
 // entry an earlier release wrote names no hub and is never selected.
 func ofHub(hubPath string) func(string, config.BranchPorts) bool {

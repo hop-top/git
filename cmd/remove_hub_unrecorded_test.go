@@ -232,7 +232,7 @@ func TestRemoveHub_GoneUnrecordedHubHint(t *testing.T) {
 
 	stdout, stderr := captureRemoveOutput(t, func() { removeHub(fs, g1, false) })
 
-	assert.Contains(t, stdout+stderr, "'git hop doctor --fix' in another hub forgets it")
+	assert.Contains(t, stdout+stderr, "'git hop doctor --fix' in "+g3+" forgets it")
 }
 
 // A second entry for a hub's directory, left by another repository that

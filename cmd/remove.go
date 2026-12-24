@@ -232,7 +232,9 @@ $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/, and a hint says where.
 		}
 
 		// Check if target is a path to a hub directory
-		targetPath := target
+		// Cleaned here, once: "link/" and "link/." would have later steps
+		// act on what the link leads to.
+		targetPath := filepath.Clean(target)
 		if !filepath.IsAbs(target) {
 			targetPath = filepath.Join(cwd, target)
 		}

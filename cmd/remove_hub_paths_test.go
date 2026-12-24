@@ -98,7 +98,7 @@ func (w *diskWorld) write(name, content string) {
 var (
 	keptLine    = regexp.MustCompile(`(?:Would keep|Keeping) hopspace data at \S+: (.*)`)
 	droppedLine = regexp.MustCompile(`(?:Would drop|Dropped) (\d+) record\(s\)`)
-	stateLine   = regexp.MustCompile(`(?:Would remove|Removed) ((?:hub \S+ from state.*|'\S+' from state))`)
+	stateLine   = regexp.MustCompile(`(?:Would remove|Removed) ((?:hub \S+ from state.*|'\S+' from state|the worktrees of .*))`)
 )
 
 func matched(re *regexp.Regexp, s string) string {
@@ -364,6 +364,6 @@ func TestRemoveHub_KeptHopspaceHint(t *testing.T) {
 		w.inState("g1", "g3")
 		w.records("g1", "g2", "g3")
 
-		assert.Contains(t, hint(w), "'git hop doctor --fix' in another hub forgets it")
+		assert.Contains(t, hint(w), "'git hop doctor --fix' in "+w.path("g3")+" forgets it")
 	})
 }

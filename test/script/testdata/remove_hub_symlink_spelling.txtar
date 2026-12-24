@@ -1,0 +1,27 @@
+# A --global hub removed through a symlink to it: the link goes and the hub
+# stays, however the link is spelled.
+
+[!unix] skip
+
+exec git init -b main src
+cd src
+exec git commit --allow-empty -m init
+cd ..
+exec git clone --bare src origin.git
+exec git-hop --global file://$WORK/origin.git hub
+
+symlink trailing -> hub
+exec git-hop remove --no-prompt $WORK/trailing/
+stdout 'Removing hub at .*/trailing\.\.\.'
+! exists trailing
+exists hub/config hub/hop.json
+
+symlink dot -> hub
+exec git-hop remove --no-prompt $WORK/dot/./
+! exists dot
+exists hub/config hub/hop.json
+
+symlink relative -> hub
+exec git-hop remove --no-prompt ./relative/
+! exists relative
+exists hub/config hub/hop.json
