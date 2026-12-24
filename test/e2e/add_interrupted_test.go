@@ -134,7 +134,8 @@ func (c *cutOff) until(what string, done func() bool) {
 }
 
 // cut signals cmd, with all it started when group, as Ctrl-C does, and
-// returns the status a shell gives it.
+// returns the status a shell gives it. A signalled group is then over: what
+// git-hop started dies on its own time, after git-hop has been waited for.
 func (c *cutOff) cut(cmd *exec.Cmd, sig syscall.Signal, group bool) int {
 	c.t.Helper()
 	pid := cmd.Process.Pid
@@ -148,11 +149,32 @@ func (c *cutOff) cut(cmd *exec.Cmd, sig syscall.Signal, group bool) int {
 	if err := cmd.Wait(); !errors.As(err, &exit) {
 		c.t.Fatalf("err = %v, want an exit status", err)
 	}
+	if group {
+		c.groupOver(cmd)
+	}
 	status := exit.Sys().(syscall.WaitStatus)
 	if status.Signaled() {
 		return 128 + int(status.Signal())
 	}
 	return status.ExitStatus()
+}
+
+// groupOver waits for the processes of cmd's group to end, git among them:
+// until then git may still hold, write or remove the worktree.
+func (c *cutOff) groupOver(cmd *exec.Cmd) {
+	c.t.Helper()
+	c.until("over", func() bool {
+		out, err := exec.Command("ps", "-A", "-o", "pgid=,stat=").Output()
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		for line := range strings.Lines(string(out)) {
+			if f := strings.Fields(line); len(f) == 2 && f[0] == strconv.Itoa(cmd.Process.Pid) && !strings.HasPrefix(f[1], "Z") {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func (c *cutOff) entry() map[string]any {
@@ -331,7 +353,9 @@ func TestAdd_CheckoutInterrupted(t *testing.T) {
 	if got := c.cut(c.start("checkout", c.main, "add", "x"), syscall.SIGINT, true); got != 130 {
 		t.Errorf("exit status %d, want 130", got)
 	}
-	c.until("removed by git", func() bool { return !exists(c.tree) })
+	if exists(c.tree) {
+		t.Error("git left the worktree")
+	}
 	c.RunGitHop(t, c.main, "add", "x")
 	c.wantComplete()
 }
@@ -441,15 +465,7 @@ func testRefusedWhileGit(t *testing.T, stage string) {
 		t.Errorf("exit %d\n%s", code, errOut)
 	}
 	WriteFile(t, filepath.Join(c.sync, "go"), "")
-	c.until("over", func() bool {
-		out, _ := exec.Command("ps", "-A", "-o", "pgid=,stat=").Output()
-		for line := range strings.Lines(string(out)) {
-			if f := strings.Fields(line); len(f) == 2 && f[0] == strconv.Itoa(cmd.Process.Pid) && !strings.HasPrefix(f[1], "Z") {
-				return false
-			}
-		}
-		return true
-	})
+	c.groupOver(cmd)
 	c.RunGitHop(t, c.main, "add", "x")
 	c.wantComplete()
 }
@@ -476,7 +492,7 @@ func TestAdd_RefusedWhileGitWritesFiles(t *testing.T) {
 		t.Errorf("exit %d, index.lock there: %v\n%s", code, exists(lock), errOut)
 	}
 	WriteFile(t, filepath.Join(c.sync, "go"), "")
-	c.until("written", func() bool { return !exists(lock) })
+	c.groupOver(cmd)
 	c.RunGitHop(t, c.main, "add", "x")
 	c.wantComplete()
 }
@@ -486,7 +502,9 @@ func TestAdd_RefusedWhileGitWritesFiles(t *testing.T) {
 func (c *cutOff) leave(files map[string]string) {
 	c.t.Helper()
 	c.cut(c.start("checkout", c.main, "add", "x"), syscall.SIGINT, true)
-	c.until("removed by git", func() bool { return !exists(c.tree) })
+	if exists(c.tree) {
+		c.t.Fatal("git left the worktree")
+	}
 	c.fill(files)
 }
 
