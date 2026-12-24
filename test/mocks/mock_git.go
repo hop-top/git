@@ -301,6 +301,16 @@ func (m *MockGit) RunInDir(dir string, cmd string, args ...string) (string, erro
 	return m.Runner.RunInDir(dir, cmd, args...)
 }
 
+// CheckIgnore reports no path as matching a rule
+func (m *MockGit) CheckIgnore(dir string, paths []string) ([]git.IgnoreMatch, error) {
+	return make([]git.IgnoreMatch, len(paths)), nil
+}
+
+// IgnoreFiles reports no ignore files
+func (m *MockGit) IgnoreFiles(dir string) ([]string, error) {
+	return nil, nil
+}
+
 // Run executes a mocked command
 func (m *MockGit) Run(cmd string, args ...string) (string, error) {
 	return m.Runner.Run(cmd, args...)

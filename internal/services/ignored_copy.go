@@ -16,15 +16,17 @@ import (
 	"strings"
 
 	"github.com/spf13/afero"
+	"hop.top/git/internal/git"
 )
 
-// StatusRunner is the slice of git this file needs: the ability to run a
-// command in a directory. Declaring it here rather than taking the full
-// git.GitInterface keeps the dependency honest — this code runs exactly one
-// git invocation — and lets tests supply a fake without stubbing forty
-// unrelated methods. git.GitInterface satisfies it.
+// StatusRunner is the slice of git this file needs. Declaring it here rather
+// than taking the full git.GitInterface keeps the dependency honest, and
+// lets tests supply a fake without stubbing forty unrelated methods.
+// git.GitInterface satisfies it.
 type StatusRunner interface {
 	RunInDir(dir string, cmd string, args ...string) (string, error)
+	CheckIgnore(dir string, paths []string) ([]git.IgnoreMatch, error)
+	IgnoreFiles(dir string) ([]string, error)
 }
 
 // DefaultIgnoredCopyMaxBytes is the per-entry size ceiling. Entries larger
@@ -67,6 +69,9 @@ const (
 	// SkipMarked marks a path whose ignore rule carries IgnoredCopyMarker
 	// on the comment line above it — the user opted it out of copying.
 	SkipMarked SkipReason = "marked"
+	// SkipUnverified marks a path left behind because its ignore rule
+	// could not be checked for IgnoredCopyMarker.
+	SkipUnverified SkipReason = "unverified"
 	// SkipExcludedDefault marks a path matched by
 	// DefaultIgnoredCopyExcludes.
 	SkipExcludedDefault SkipReason = "excluded-default"
@@ -84,6 +89,9 @@ type IgnoredSkip struct {
 	Path   string
 	Reason SkipReason
 	Bytes  int64
+	// Files is set when Path is a folder that was copied without this many
+	// of the files directly in it.
+	Files int
 }
 
 // IgnoredCopyOptions configures a CopyIgnored run.
@@ -167,24 +175,19 @@ func DepsManagedPaths(m *DepsManager, worktreePath string) map[string]bool {
 // -unormal (git's default) is passed explicitly: -uall would force the
 // per-file expansion that traditional exists to avoid.
 func ListIgnoredEntries(g StatusRunner, worktreePath string) ([]string, error) {
-	out, err := g.RunInDir(worktreePath, "git", "status", "--porcelain",
+	// -z: without it git quotes names holding spaces or non-ASCII bytes.
+	out, err := g.RunInDir(worktreePath, "git", "status", "--porcelain", "-z",
 		"--ignored=traditional", "-unormal")
 	if err != nil {
 		return nil, fmt.Errorf("failed to list ignored entries: %w", err)
 	}
 
 	var entries []string
-	for _, line := range strings.Split(out, "\n") {
-		// Porcelain v1 ignored lines are exactly `!! <path>`. Anything
-		// else is a tracked/untracked status line and not ours.
-		if !strings.HasPrefix(line, "!! ") {
-			continue
-		}
-		p := strings.TrimSpace(strings.TrimPrefix(line, "!! "))
-		// git quotes paths containing special characters. Skipping them
-		// is safer than half-unquoting: a mis-parsed path would copy the
-		// wrong file, and these are rare in the local-state this targets.
-		if p == "" || strings.HasPrefix(p, `"`) {
+	for _, field := range strings.Split(out, "\x00") {
+		// Porcelain v1 ignored records are exactly `!! <path>`. Anything
+		// else is a tracked/untracked status record and not ours.
+		p, ignored := strings.CutPrefix(field, "!! ")
+		if !ignored || p == "" {
 			continue
 		}
 		p = strings.TrimSuffix(p, "/")
@@ -235,130 +238,132 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 	}
 	entries = candidates
 
-	marked, warnings := markedIgnoredEntries(fs, g, srcWorktree, entries)
-	res.Warnings = append(res.Warnings, warnings...)
-
+	// Plan every entry, then ask about all of them at once, then copy.
+	scan := &treeScan{fs: fs, root: srcWorktree, excluder: excluder}
+	var plans []*entryPlan
 	for _, rel := range entries {
-		if marked[rel] {
-			res.Skipped = append(res.Skipped, IgnoredSkip{Path: rel, Reason: SkipMarked})
-			continue
-		}
-		if opts.DepsManaged[filepath.ToSlash(rel)] {
-			res.Skipped = append(res.Skipped, IgnoredSkip{Path: rel, Reason: SkipDepsManaged})
-			continue
-		}
-
-		srcPath := filepath.Join(srcWorktree, rel)
-		dstPath := filepath.Join(dstWorktree, rel)
-
-		// Never overwrite. LstatIfPossible is used so an existing symlink
-		// in the destination (a deps-layer symlink already materialised)
-		// counts as present rather than being followed to a missing target.
-		if exists, err := lexists(fs, dstPath); err != nil {
-			res.Warnings = append(res.Warnings,
-				fmt.Sprintf("could not check %s in destination: %v", rel, err))
-			continue
-		} else if exists {
-			res.Skipped = append(res.Skipped, IgnoredSkip{Path: rel, Reason: SkipExists})
-			continue
-		}
-
-		info, err := lstat(fs, srcPath)
-		if err != nil {
-			// Raced away between the status call and now, or unreadable.
-			res.Warnings = append(res.Warnings,
-				fmt.Sprintf("could not stat %s: %v", rel, err))
-			continue
-		}
-
-		// A symlink is copied as a symlink — never followed. Following
-		// would risk pulling in an unbounded tree (or a cycle) through a
-		// link that points at a parent directory.
-		if info.Mode()&os.ModeSymlink != 0 {
-			if !opts.DryRun {
-				if err := copySymlink(fs, srcPath, dstPath); err != nil {
-					res.Warnings = append(res.Warnings,
-						fmt.Sprintf("could not copy symlink %s: %v", rel, err))
-					continue
-				}
-			}
-			res.Copied = append(res.Copied, rel)
-			continue
-		}
-
-		if info.IsDir() && isVenv(fs, srcPath) {
-			res.Skipped = append(res.Skipped, IgnoredSkip{Path: rel, Reason: SkipVenv})
-			continue
-		}
-
-		size, err := entrySize(fs, srcPath, info, maxBytes)
-		if err != nil {
-			res.Warnings = append(res.Warnings,
-				fmt.Sprintf("could not size %s: %v", rel, err))
-			continue
-		}
-		if size > maxBytes {
-			res.Skipped = append(res.Skipped,
-				IgnoredSkip{Path: rel, Reason: SkipTooLarge, Bytes: size})
-			continue
-		}
-
-		if info.IsDir() {
-			for _, nested := range nestedVenvs(fs, srcPath, rel, excluder) {
-				res.Skipped = append(res.Skipped, IgnoredSkip{Path: nested, Reason: SkipVenv})
-			}
-		}
-
-		if opts.DryRun {
-			res.Copied = append(res.Copied, rel)
-			continue
-		}
-
-		if err := fs.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
-			res.Warnings = append(res.Warnings,
-				fmt.Sprintf("could not create parent for %s: %v", rel, err))
-			continue
-		}
-
-		if info.IsDir() {
-			err = copyIgnoredDir(fs, srcPath, dstPath, rel, info.Mode().Perm(), excluder)
-		} else {
-			err = copyIgnoredFile(fs, srcPath, dstPath, info.Mode().Perm())
-		}
-		if err != nil {
-			res.Warnings = append(res.Warnings,
-				fmt.Sprintf("could not copy %s: %v", rel, err))
-			continue
-		}
-		res.Copied = append(res.Copied, rel)
+		plan := planIgnoredEntry(scan, dstWorktree, rel, maxBytes, opts.DepsManaged)
+		plans = append(plans, plan)
 	}
 
+	var verdicts map[string]SkipReason
+	var verdictErr error
+	if scan.marker || markersPossible(fs, g, srcWorktree, entries) {
+		var paths []string
+		for _, p := range plans {
+			if p.node != nil {
+				paths = p.node.paths(paths)
+			} else {
+				paths = append(paths, p.rel)
+			}
+		}
+		verdicts, verdictErr = markVerdicts(fs, g, srcWorktree, paths)
+	}
+
+	for _, p := range plans {
+		// The marker is the reason given over any other.
+		if verdicts[p.rel] == SkipMarked {
+			res.Skipped = append(res.Skipped, IgnoredSkip{Path: p.rel, Reason: SkipMarked})
+			continue
+		}
+		if p.skip != nil {
+			res.Skipped = append(res.Skipped, *p.skip)
+			continue
+		}
+		if p.node == nil {
+			res.Warnings = append(res.Warnings, p.warning)
+			continue
+		}
+		node, _, left := p.node.prune(verdicts)
+		res.Skipped = append(res.Skipped, left...)
+		if node == nil {
+			continue
+		}
+		for _, venv := range p.venvs {
+			res.Skipped = append(res.Skipped, IgnoredSkip{Path: venv, Reason: SkipVenv})
+		}
+		if opts.DryRun {
+			res.Copied = append(res.Copied, p.rel)
+			continue
+		}
+		if err := fs.MkdirAll(filepath.Dir(filepath.Join(dstWorktree, p.rel)), 0o755); err != nil {
+			res.Warnings = append(res.Warnings,
+				fmt.Sprintf("could not create parent for %s: %v", p.rel, err))
+			continue
+		}
+		if err := node.copy(fs, srcWorktree, dstWorktree); err != nil {
+			res.Warnings = append(res.Warnings,
+				fmt.Sprintf("could not copy %s: %v", p.rel, err))
+			continue
+		}
+		res.Copied = append(res.Copied, p.rel)
+	}
+
+	if verdictErr != nil {
+		res.Warnings = append(res.Warnings, unverifiedWarning(res.Skipped, verdictErr))
+	}
 	return res, nil
 }
 
-// nestedVenvs returns the virtual environments below src, the directory at
-// rel, which copyIgnoredDir leaves out. Ones excluder leaves out anyway, and
-// unreadable directories, are not listed.
-func nestedVenvs(fs afero.Fs, src, rel string, excluder *IgnoredCopyExcluder) []string {
-	var venvs []string
-	_ = afero.Walk(fs, src, func(path string, info os.FileInfo, err error) error {
-		if err != nil || path == src || !info.IsDir() {
-			return nil
+// entryPlan is what is to happen to one ignored entry, marker aside: it is
+// skipped, or node is copied, or warning says why neither.
+type entryPlan struct {
+	rel     string
+	skip    *IgnoredSkip
+	node    *copyNode
+	venvs   []string // virtual environments inside node, left out
+	warning string
+}
+
+func planIgnoredEntry(scan *treeScan, dstWorktree, rel string, maxBytes int64, depsManaged map[string]bool) *entryPlan {
+	fs, plan := scan.fs, &entryPlan{rel: rel}
+	skip := func(reason SkipReason, bytes int64) *entryPlan {
+		plan.skip = &IgnoredSkip{Path: rel, Reason: reason, Bytes: bytes}
+		return plan
+	}
+	warn := func(what string, err error) *entryPlan {
+		plan.warning = fmt.Sprintf("could not %s: %v", what, err)
+		return plan
+	}
+
+	if depsManaged[filepath.ToSlash(rel)] {
+		return skip(SkipDepsManaged, 0)
+	}
+	// Never overwrite. LstatIfPossible is used so an existing symlink in the
+	// destination (a deps-layer symlink already materialised) counts as
+	// present rather than being followed to a missing target.
+	if exists, err := lexists(fs, filepath.Join(dstWorktree, rel)); err != nil {
+		return warn("check "+rel+" in destination", err)
+	} else if exists {
+		return skip(SkipExists, 0)
+	}
+
+	srcPath := filepath.Join(scan.root, rel)
+	info, err := lstat(fs, srcPath)
+	if err != nil {
+		// Raced away between the status call and now, or unreadable.
+		return warn("stat "+rel, err)
+	}
+	// A symlink is copied as a symlink — never followed. Following would
+	// risk pulling in an unbounded tree (or a cycle) through a link that
+	// points at a parent directory.
+	if info.Mode()&os.ModeSymlink == 0 {
+		if info.IsDir() && isVenv(fs, srcPath) {
+			return skip(SkipVenv, 0)
 		}
-		below, err := filepath.Rel(src, path)
+		size, err := entrySize(fs, srcPath, info, maxBytes)
 		if err != nil {
-			return nil
+			return warn("size "+rel, err)
 		}
-		switch child := filepath.Join(rel, below); {
-		case excluder.Excluded(filepath.ToSlash(child)):
-			return filepath.SkipDir
-		case isVenv(fs, path):
-			venvs = append(venvs, child)
-			return filepath.SkipDir
+		if size > maxBytes {
+			return skip(SkipTooLarge, size)
 		}
-		return nil
-	})
-	return venvs
+	}
+
+	seen := len(scan.venvs)
+	plan.node = scan.read(rel, info)
+	plan.venvs = scan.venvs[seen:]
+	return plan
 }
 
 // entrySize returns the byte size of a file, or the recursive size of a
@@ -391,62 +396,6 @@ func entrySize(fs afero.Fs, path string, info os.FileInfo, limit int64) (int64, 
 		return total, err
 	}
 	return total, nil
-}
-
-// copyIgnoredDir recursively copies src to dst preserving permission bits
-// on directories and files, and reproducing symlinks as symlinks. It never
-// overwrites an existing destination entry.
-//
-// rel is src's worktree-relative path; children matching excluder are left
-// out.
-func copyIgnoredDir(fs afero.Fs, src, dst, rel string, perm os.FileMode, excluder *IgnoredCopyExcluder) error {
-	if err := fs.MkdirAll(dst, perm); err != nil {
-		return err
-	}
-	// MkdirAll does not chmod an existing directory; force parity so the
-	// copied tree keeps the source's access bits.
-	if err := fs.Chmod(dst, perm); err != nil {
-		return err
-	}
-
-	entries, err := afero.ReadDir(fs, src)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		srcPath := filepath.Join(src, e.Name())
-		dstPath := filepath.Join(dst, e.Name())
-		childRel := filepath.Join(rel, e.Name())
-
-		if excluder.Excluded(filepath.ToSlash(childRel)) {
-			continue
-		}
-		if exists, err := lexists(fs, dstPath); err == nil && exists {
-			continue
-		}
-
-		info, err := lstat(fs, srcPath)
-		if err != nil {
-			continue
-		}
-		switch {
-		case info.Mode()&os.ModeSymlink != 0:
-			if err := copySymlink(fs, srcPath, dstPath); err != nil {
-				return err
-			}
-		case info.IsDir() && isVenv(fs, srcPath):
-			// Left out, as at the top (SkipVenv).
-		case info.IsDir():
-			if err := copyIgnoredDir(fs, srcPath, dstPath, childRel, info.Mode().Perm(), excluder); err != nil {
-				return err
-			}
-		default:
-			if err := copyIgnoredFile(fs, srcPath, dstPath, info.Mode().Perm()); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // copyIgnoredFile copies a single regular file preserving its permission

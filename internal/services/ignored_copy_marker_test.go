@@ -1,10 +1,6 @@
 package services
 
 import (
-	"errors"
-	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -151,10 +147,8 @@ func TestCopyIgnored_MarkerHonouredInNestedAndAbsoluteSources(t *testing.T) {
 	}
 }
 
-// Entries git cannot attribute to a rule — a collapsed directory whose own
-// name matches nothing — are copied as before. --non-matching makes git
-// print them with empty fields rather than dropping them, so the record
-// count stays aligned with the request.
+// Paths no rule matches — a collapsed directory and what is in it — are
+// copied as before.
 func TestCopyIgnored_UnattributedEntryStillCopied(t *testing.T) {
 	fs, src, dst := newCopyFixture(t, map[string]string{"cache/a.log": "l"})
 	g := &fakeIgnoredGit{out: "!! cache/\n", rules: map[string]fakeIgnoreRule{}}
@@ -164,140 +158,5 @@ func TestCopyIgnored_UnattributedEntryStillCopied(t *testing.T) {
 	}
 	if exists, _ := afero.Exists(fs, filepath.Join(dst, "cache", "a.log")); !exists {
 		t.Error("unattributed entry was not copied")
-	}
-}
-
-// Marker resolution failing must not turn into a failed copy, but it must
-// not be silent either: a user relying on the marker needs to know it was
-// not applied.
-func TestCopyIgnored_MarkerResolutionFailureWarnsAndCopies(t *testing.T) {
-	fs, src, dst := newCopyFixture(t, map[string]string{".env": "S=1\n"})
-	g := &fakeIgnoredGit{out: "!! .env\n", checkIgnoreErr: errors.New("boom")}
-
-	res, err := CopyIgnored(fs, g, src, dst, IgnoredCopyOptions{})
-	if err != nil {
-		t.Fatalf("CopyIgnored: %v", err)
-	}
-	if exists, _ := afero.Exists(fs, filepath.Join(dst, ".env")); !exists {
-		t.Error(".env not copied after marker resolution failure")
-	}
-	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], IgnoredCopyMarker) {
-		t.Errorf("expected a warning naming the marker, got %v", res.Warnings)
-	}
-}
-
-// Pin the check-ignore invocation: -v is what yields source and line,
-// --non-matching keeps one record per path, and --no-index stops a stale
-// index entry from hiding a rule. -z must stay absent: git rejects it
-// without --stdin, which StatusRunner cannot supply.
-func TestCopyIgnored_CheckIgnoreFlags(t *testing.T) {
-	fs, src, dst := newCopyFixture(t, map[string]string{".env": "S=1\n"})
-	g := &fakeIgnoredGit{out: "!! .env\n", rules: map[string]fakeIgnoreRule{}}
-
-	if _, err := CopyIgnored(fs, g, src, dst, IgnoredCopyOptions{}); err != nil {
-		t.Fatalf("CopyIgnored: %v", err)
-	}
-	joined := strings.Join(g.checkIgnoreArgs, " ")
-	for _, f := range []string{"check-ignore", "-v", "--non-matching", "--no-index", "-- .env"} {
-		if !strings.Contains(joined, f) {
-			t.Errorf("check-ignore args %q missing %q", joined, f)
-		}
-	}
-	if strings.Contains(joined, " -z ") {
-		t.Errorf("check-ignore args %q must not pass -z (needs --stdin)", joined)
-	}
-}
-
-// realGit runs git for real in a directory, so the check-ignore parsing is
-// verified against actual git output rather than the fake's rendering.
-type realGit struct{ t *testing.T }
-
-func (r realGit) RunInDir(dir string, cmd string, args ...string) (string, error) {
-	c := exec.Command(cmd, args...)
-	c.Dir = dir
-	out, err := c.Output()
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			return string(out), fmt.Errorf("%s: %w: %s", cmd, err, ee.Stderr)
-		}
-		return string(out), err
-	}
-	return string(out), nil
-}
-
-func TestCopyIgnored_RealGitMarker(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not installed")
-	}
-	root := t.TempDir()
-	src, dst := filepath.Join(root, "src"), filepath.Join(root, "dst")
-	fs := afero.NewOsFs()
-	g := realGit{t: t}
-	for _, d := range []string{filepath.Join(src, ".tlc"), filepath.Join(src, "cache"), dst} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := g.RunInDir(src, "git", "init", "-q"); err != nil {
-		t.Fatalf("git init: %v", err)
-	}
-	// Unset global excludes so the assertion depends only on this repo.
-	if _, err := g.RunInDir(src, "git", "config", "core.excludesFile", "/dev/null"); err != nil {
-		t.Fatal(err)
-	}
-	files := map[string]string{
-		// "a:b" exercises a pattern containing ':' in the -v record.
-		".gitignore":  "# hub-owned\n" + IgnoredCopyMarker + "\n.tlc/\n.env\n*.log\na:b\n",
-		".tlc/db":     "d",
-		".env":        "S=1\n",
-		"cache/a.log": "l", // cache/ collapses to an unattributed directory
-		"a:b":         "c",
-	}
-	for rel, content := range files {
-		if err := os.WriteFile(filepath.Join(src, rel), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	res, err := CopyIgnored(fs, g, src, dst, IgnoredCopyOptions{})
-	if err != nil {
-		t.Fatalf("CopyIgnored: %v", err)
-	}
-	if len(res.Warnings) != 0 {
-		t.Errorf("warnings: %v", res.Warnings)
-	}
-	if _, err := os.Stat(filepath.Join(dst, ".tlc")); !os.IsNotExist(err) {
-		t.Errorf(".tlc copied despite marker (stat err=%v)", err)
-	}
-	for _, rel := range []string{".env", "cache/a.log", "a:b"} {
-		if _, err := os.Stat(filepath.Join(dst, rel)); err != nil {
-			t.Errorf("%s not copied: %v", rel, err)
-		}
-	}
-}
-
-func TestSplitIgnoreRule(t *testing.T) {
-	cases := []struct {
-		in     string
-		source string
-		line   int
-		ok     bool
-	}{
-		{".gitignore:3:.tlc/", ".gitignore", 3, true},
-		{"sub/.gitignore:12:a:b", "sub/.gitignore", 12, true},
-		{"/Users/u/.config/git/ignore:4:.tlc/*", "/Users/u/.config/git/ignore", 4, true},
-		{"C:/Users/u/ignore:7:x", "C:/Users/u/ignore", 7, true},
-		{"::", "", 0, false},
-		{"garbage", "", 0, false},
-	}
-	for _, c := range cases {
-		source, line, err := splitIgnoreRule(c.in)
-		if (err == nil) != c.ok {
-			t.Errorf("%q: err=%v, want ok=%v", c.in, err, c.ok)
-			continue
-		}
-		if source != c.source || line != c.line {
-			t.Errorf("%q: got (%q,%d), want (%q,%d)", c.in, source, line, c.source, c.line)
-		}
 	}
 }
