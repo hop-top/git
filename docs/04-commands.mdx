@@ -203,10 +203,9 @@ out; see [Configuration](configuration.md#hopaddcopyignoredexclude).
 will skip, with the reason; a normal run prints a count (`-V` names them).
 
 Some ignored paths belong to one worktree only. Put `#-hop-#` on a
-comment line directly above the pattern and what that pattern ignores, as
-`git check-ignore` decides it, stays behind. A rule that ignores a folder
-decides everything in it, so mark that rule to keep the folder's contents
-back:
+comment line directly above the pattern and what that pattern ignores
+stays behind, even inside a folder another rule ignores. A `!` pattern
+below it in the same file makes an exception:
 
 ```gitignore
 # task-tracker state, one per checkout

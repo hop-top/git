@@ -352,27 +352,50 @@ directly above the pattern:
 tmp/
 ```
 
-`git hop add` never copies a file or folder that a marked pattern ignores, as
-`git check-ignore` decides it, even when the folder around it is copied. When
-a marker is in play and git cannot say which rule decides a path, that path
-is not copied, and one warning names it.
+`git hop add` never copies a file or folder that a marked pattern ignores,
+wherever it sits: inside a folder that is otherwise copied, or inside one that
+an unmarked pattern ignores (`.env` below an ignored `config/`, say). When a
+marker is in play and that cannot be checked, the path is not copied, and one
+warning names it.
 
 The marker applies to the comment block immediately above a pattern; a
 blank line or another pattern ends the block. It works in every file git
 reads ignore rules from — the root `.gitignore`, nested `.gitignore`
 files (a tool cache's own `.gitignore` holding `*` included),
-`.git/info/exclude`, and the global excludes file.
+`.git/info/exclude`, and the global excludes file. Each pattern matches as
+git matches it in the file it is in: relative to that file's folder, with
+git's anchoring, `**` and `core.ignoreCase`.
 
-"As `git check-ignore` decides it" matters in one case: a rule that ignores
-a folder decides everything inside it. With `config/` ignored by an unmarked
-pattern, a marked `.env` pattern does not reach `config/.env`; mark
-`config/` itself to keep it out.
+When a marked and an unmarked rule disagree, the marker wins, unless a `!`
+pattern below it in the same file brings the path back:
+
+```gitignore
+#-hop-#
+.env*
+!.env.example
+```
+
+A `!` pattern in any other file takes nothing back from a marked one. As
+everywhere in git, a `!` pattern cannot bring back a file whose folder a
+marked pattern ignores.
 
 A folder with nothing left to copy because of the marker is not created.
 `git hop add --dry-run` and `-V` give one line for each folder left out, and
 one for each folder copied without some of its files. With no marker in any
 ignore file that applies, the marker check does not run; the size limit,
 exclusions, virtual environments and dependency directories still apply.
+
+`git hop add --dry-run` and `-V` name each marked pattern by file and line;
+`git check-ignore -v` may show another, unmarked rule for the same path.
+
+To match the marked patterns, `git hop add` writes them to a temporary
+repository, with empty folders named like the ones being copied, and removes
+it again, also when interrupted. Killed outright, it can leave the repository
+behind in `TMPDIR`: readable by you alone, holding no file contents. If
+`TMPDIR` points inside the worktree or the hub, the check is refused.
+
+The check has 30 seconds in all. Where an ignore file cannot be read, only
+what it governs is left out.
 
 The marker cannot share the pattern's own line. Git only treats `#` as a
 comment at the start of a line, so `.tlc/ #-hop-#` would become a pattern
