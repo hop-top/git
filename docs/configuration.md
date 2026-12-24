@@ -988,7 +988,11 @@ A `--global` hopspace an earlier release wrote keys its entries by branch.
 The first git-hop command that changes it copies it to
 `hop.json.<UTC timestamp>.bak` beside it, then moves each entry to its
 worktree's path. An entry whose worktree belongs to no hub git-hop knows
-is dropped (its `packageManagers` stay under the branch name).
+stays under its branch while that directory is there or cannot be checked,
+and moves once its hub is known; `git hop remove` counts it (see
+[Removing a hub](04-commands.mdx#removing-a-hub)). It is dropped when the
+directory does not exist (its `packageManagers` stay under the branch
+name).
 
 ## Hub Configuration
 
