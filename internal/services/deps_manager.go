@@ -124,6 +124,11 @@ type Issue struct {
 	// LockError says why it cannot be told whether a run is installing
 	// (IssueInstalling); empty when one is.
 	LockError string
+	// Making is the store install a run is making that the worktree
+	// waits for or links to (IssueInstalling), and Repairing that the
+	// worktree is broken until it is done.
+	Making    string
+	Repairing bool
 	// Unfinished marks an IssueStaleLocal whose install was interrupted.
 	Unfinished bool
 }
@@ -328,6 +333,9 @@ func (m *DepsManager) cleanWorktreeDepsPath(symlinkPath string) error {
 	return nil
 }
 
+// errSourceLeft: RelocateDir copied src but could not remove it all.
+var errSourceLeft = errors.New("failed to remove source")
+
 // relocateRename is the rename function used by RelocateDir. It is a
 // package-level var so tests can inject a failing rename to force the
 // copy-fallback path without needing a real cross-filesystem setup.
@@ -365,7 +373,7 @@ func RelocateDir(fs afero.Fs, src, dst string) error {
 		return fmt.Errorf("failed to copy %s to %s: %w", src, dst, err)
 	}
 	if err := fs.RemoveAll(src); err != nil {
-		return fmt.Errorf("failed to remove source %s after copy: %w", src, err)
+		return fmt.Errorf("%w %s after copy: %w", errSourceLeft, src, err)
 	}
 	return nil
 }

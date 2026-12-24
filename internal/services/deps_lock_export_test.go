@@ -3,6 +3,7 @@ package services
 import (
 	"time"
 
+	"github.com/spf13/afero"
 	"hop.top/git/internal/filelock"
 )
 
@@ -50,4 +51,12 @@ func (m *DepsManager) LockMakeForTest(depsKey string) (func(), error) {
 		return nil, err
 	}
 	return l.unlock, nil
+}
+
+// SetRenameInStoreForTest replaces how the store renames and returns a
+// function that restores it.
+func SetRenameInStoreForTest(fn func(afero.Fs, string, string) error) func() {
+	prev := renameInStore
+	renameInStore = fn
+	return func() { renameInStore = prev }
 }

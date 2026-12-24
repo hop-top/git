@@ -32,11 +32,12 @@ func InstallManifestPath(depsPath string) string {
 	return depsPath + ".git-hop.json"
 }
 
-// writeInstallManifest records the entries the install at depsPath has now.
-func (m *DepsManager) writeInstallManifest(depsPath string) error {
-	names, err := entryNames(m.fs, depsPath)
+// writeInstallManifest records, for the install at depsPath, the entries
+// the directory from has now: the install, or what is about to become it.
+func (m *DepsManager) writeInstallManifest(depsPath, from string) error {
+	names, err := entryNames(m.fs, from)
 	if err != nil {
-		return fmt.Errorf("failed to list install %s: %w", depsPath, err)
+		return fmt.Errorf("failed to list install %s: %w", from, err)
 	}
 	content, err := json.MarshalIndent(installManifest{Entries: names}, "", "  ")
 	if err != nil {

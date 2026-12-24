@@ -208,6 +208,17 @@ func Note(msg string, args ...interface{}) {
 	NoteTo(os.Stderr, msg, args...)
 }
 
+// NoteAlways is Note for what a run must not be silent about in any mode,
+// -q included, such as a wait that may last minutes. It is on stderr, so it
+// never mixes into a result on stdout.
+func NoteAlways(msg string, args ...interface{}) {
+	if CurrentMode == ModeJSON {
+		logger.Print(fmt.Sprintf(msg, args...))
+		return
+	}
+	fmt.Fprintf(os.Stderr, "%s\n", fmt.Sprintf(msg, args...))
+}
+
 // NoteTo is Note on w, for feedback whose stream the caller owns, such as
 // the progress of a step that runs subprocesses on the same writer.
 func NoteTo(w io.Writer, msg string, args ...interface{}) {

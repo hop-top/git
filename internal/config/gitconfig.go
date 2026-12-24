@@ -29,6 +29,7 @@ const (
 	KeyAddFetch               = "hop.add.fetch"
 	KeyAddCloneCargoTarget    = "hop.add.cloneCargoTarget"
 	KeyAddMiseTrust           = "hop.add.miseTrust"
+	KeyDepsWaitTimeout        = "hop.deps.waitTimeout"
 	KeyMergeDeleteRemote      = "hop.merge.deleteRemote"
 	KeyRemoveKeepBranch       = "hop.remove.keepBranch"
 	KeyShellIntegrationStatus = "hop.shellIntegration.status"
@@ -57,6 +58,7 @@ var defaults = map[string]string{
 	KeyAddCopyIgnored:         "true",
 	KeyAddCopyIgnoredMaxSize:  "10m",
 	KeyAddMiseTrust:           "auto",
+	KeyDepsWaitTimeout:        "600",
 	KeyAddCloneCargoTarget:    "false",
 	KeyShellIntegrationStatus: "unknown",
 	KeyBackupKeepBackup:       "false",

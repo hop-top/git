@@ -249,6 +249,12 @@ func checkDependencies(fs afero.Fs, hubPath string, opts doctorOpts, r *doctorRe
 			output.Warn("  %s: %s", issue.Branch, msg)
 		case services.IssueInstalling:
 			msg = fmt.Sprintf("another git-hop run is installing %s", issue.PM.DepsDir)
+			switch {
+			case issue.Repairing:
+				msg = fmt.Sprintf("another git-hop run is repairing shared install %s; %s is broken until it finishes", issue.Making, issue.PM.DepsDir)
+			case issue.Making != "":
+				msg = fmt.Sprintf("another git-hop run is setting up %s: shared install %s is being made", issue.PM.DepsDir, issue.Making)
+			}
 			if issue.LockError != "" {
 				msg = fmt.Sprintf("cannot check %s: its lock: %s", issue.PM.DepsDir, issue.LockError)
 			}

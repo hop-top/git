@@ -10,7 +10,27 @@ import (
 // auditDeps classifies the DepsDir of pm in worktreePath, returning the
 // issue it has, if any.
 func (m *DepsManager) auditDeps(branch, worktreePath string, pm PackageManager) (Issue, bool) {
-	return m.judgeDeps(branch, worktreePath, pm, true)
+	issue, ok := m.judgeDeps(branch, worktreePath, pm, true)
+	if ok {
+		m.noteRepair(&issue)
+	}
+	return issue, ok
+}
+
+// noteRepair turns a broken link into a store install another run is
+// rebuilding into an install running.
+func (m *DepsManager) noteRepair(issue *Issue) {
+	switch issue.Type {
+	case IssueDamagedInstall, IssueBrokenSymlink, IssueNeedsLocal:
+	default:
+		return
+	}
+	key, ok := depsKeyOf(m.RepoPath, issue.SymlinkTarget, issue.PM)
+	if !ok || !m.beingMade(key) {
+		return
+	}
+	issue.Type, issue.Cause = IssueInstalling, CauseInstalling
+	issue.Making, issue.Repairing = key, true
 }
 
 // judgeDeps is auditDeps; without probe it judges a directory whose lock
@@ -49,6 +69,9 @@ func (m *DepsManager) judgeDeps(branch, worktreePath string, pm PackageManager, 
 	// Asked first: a half-made directory would pass for a broken one.
 	if running, err := m.installRunning(symlinkPath); probe && (running || err != nil) {
 		issue.Type, issue.Cause = IssueInstalling, CauseInstalling
+		if m.beingMade(expectedDepsKey) {
+			issue.Making = expectedDepsKey
+		}
 		if err != nil {
 			issue.Cause, issue.LockError = CauseUnchecked, err.Error()
 		}
