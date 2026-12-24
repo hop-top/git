@@ -422,8 +422,78 @@ still fail there.
 Without file locks, two runs with the same lockfile both install; neither
 removes or replaces the complete install the other put in the store.
 
-The locks do not cover `.registry.json`. Runs saving it at once can lose
-whole entries, and a run can read a half-written file and fail to parse it.
+`doctor --fix` does not move a hopspace to its `hop.dataLayout` path while
+one of these locks is held or cannot be checked: it says so and leaves it. A
+run that starts between that check and the move is not stopped.
+
+### The registry under concurrent runs
+
+A run changes `.registry.json` by reading it again, applying its own changes
+and renaming a complete copy over it, under `.locks/registry.lock`. It holds
+that lock for the write alone, never across an install, a prompt or a walk
+over worktrees, so runs keep each other's entries and a reader never sees
+half a file. The registry lock comes after every install lock, and nothing
+is locked while it is held. Without file locks the file is still replaced
+whole, but runs writing at once can lose entries.
+
+A registry that does not parse is read again after a moment, as an earlier
+release writes it in place. One that still does not, such as one a crash cut
+short, is read as empty, with a warning. The next run that writes it keeps
+the old file as `.registry.json.unreadable.<n>`, the last three of them; a
+file with nothing in it is not kept. Which worktrees use which install is
+read from their links again, and installs are found in the store; when each
+was made and last used, and from which lockfile, is lost.
+
+### Installs the registry does not record
+
+`git hop env gc` looks in the store as well as in the registry, so an install
+with no entry (an entry an earlier release lost, or a run that died before
+recording it) is listed and removed like any other that no worktree links.
+`git hop doctor` counts it too. In the store, an install is a folder under a
+name git-hop writes (the six hex digits of a lockfile hash, or
+`<dependency dir>.<hash>` as earlier releases named it); anything else there
+is left alone, whatever it holds. git-hop's
+own folders are no installs: `.locks/`, `.installing/` and `.local/`, and a
+record (`<name>.git-hop.json`) whose install is not there.
+
+A run killed while publishing an install leaves its folder behind, beside the
+install's place: staged (`node_modules.new-<number>`) or set aside
+(`node_modules.old-<number>`). `env gc` lists and removes these too, each by
+itself and by the rules for any unrecorded install, and counts neither as part of a folder
+above it (`vendor/bundle.new-<number>` is not composer's `vendor`).
+
+A run may be making an install nothing records yet. It is kept while that
+run holds its lock, and a folder is kept while any install inside it is
+locked. Earlier releases take no locks and move an install into the store
+before recording it, so an unrecorded install changed within the
+last hour is kept too. Without file locks, one that was never finished is
+kept however old it is.
+
+Only the dependency directories of the configured package managers are
+looked for: an unrecorded install of a manager since removed from the
+configuration stays.
+
+### Hubs sharing a hopspace
+
+Two `--global` clones of one repository share a hopspace and its store. `git
+hop env gc` and `doctor` count an install as used when a worktree of any such
+hub links to it, whatever that worktree's lockfiles now are.
+
+When it cannot be told whether an install is used, it is kept and the reason
+says why. Only hubs that could share the hopspace count: `--global` hubs of
+the same repository. A broken hub of another one keeps nothing.
+
+| Reason names | What to do |
+|--------------|------------|
+| A hub that is gone | `git hop prune` |
+| A hub that cannot be read | Repair its `hop.json` or make it readable, or delete the folder and run `git hop prune` |
+| `state.json` cannot be read, so hubs cannot be listed | Repair `state.json`, or move it away |
+| A dependency folder that cannot be checked | Make it readable, or remove that worktree |
+
+Installs in the old layout can also be linked from hubs of other
+repositories, so those are searched for through every worktree git-hop knows.
+A folder there that cannot be read keeps the old-layout installs, and no
+others. That search runs before the store is locked.
 
 ## Custom Package Managers
 
