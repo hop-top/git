@@ -31,6 +31,7 @@ func (m *DepsManager) linkDeps(worktreePath, branch string, pm PackageManager, h
 	depsPath := m.getDepsPath(depsKey)
 	depsDir := filepath.Join(worktreePath, pm.DepsDir)
 	if m.userEnvironment(depsDir, pm) {
+		m.skipped++
 		return nil
 	}
 
@@ -38,7 +39,7 @@ func (m *DepsManager) linkDeps(worktreePath, branch string, pm PackageManager, h
 	if err != nil {
 		return err
 	}
-	if marked, ok := readLocalMarker(m.fs, depsDir); cur.kind == depsDirLocal && ok && marked == hash {
+	if marked, ok := readLocalMarker(m.fs, depsDir); cur.kind == depsDirLocal && ok && marked == hash && !m.pending(depsDir) {
 		return nil
 	}
 
@@ -69,6 +70,10 @@ func (m *DepsManager) linkDeps(worktreePath, branch string, pm PackageManager, h
 		return nil
 	}
 
+	// Before anything is taken down for an install that cannot run.
+	if tool, missing := pm.missingTool(worktreePath); missing {
+		return fmt.Errorf("%w: %s", ErrBinaryNotFound, tool)
+	}
 	if err := m.takeDownDepsDir(depsDir, cur); err != nil {
 		return err
 	}

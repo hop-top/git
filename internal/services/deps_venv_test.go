@@ -27,6 +27,7 @@ const fakePython = `#!/bin/sh
 [ "$1 $2" = "-m venv" ] || exit 2
 mkdir -p "$3/bin" "$3/lib"
 echo "home = /usr" > "$3/pyvenv.cfg"
+[ -z "$FAKE_VENV_KILL" ] || { kill -9 $PPID; exit 1; }
 cat > "$3/bin/pip" <<'EOF'
 #!/bin/sh
 venv=$(cd "$(dirname "$0")/.." && pwd)

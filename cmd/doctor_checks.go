@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/spf13/afero"
 	"hop.top/git/internal/config"
@@ -226,7 +227,9 @@ func checkDependencies(fs afero.Fs, hubPath string, opts doctorOpts, r *doctorRe
 			output.Error("  %s: missing %s", issue.Branch, issue.PM.DepsDir)
 			msg = fmt.Sprintf("missing %s", issue.PM.DepsDir)
 		case services.IssueStaleLocal:
-			if issue.CurrentHash != "" {
+			if issue.Unfinished {
+				msg = fmt.Sprintf("install of local %s did not finish; refreshed by the next install", issue.PM.DepsDir)
+			} else if issue.CurrentHash != "" {
 				msg = fmt.Sprintf("local %s was installed for an older lockfile (now %s); refreshed by the next install", issue.PM.DepsDir, issue.ExpectedHash[:6])
 			} else {
 				msg = fmt.Sprintf("local %s was not installed by git-hop and cannot be shared: %s; refreshed by the next install", issue.PM.DepsDir, issue.LocalReason)
@@ -240,6 +243,12 @@ func checkDependencies(fs afero.Fs, hubPath string, opts doctorOpts, r *doctorRe
 			output.Warn("  %s: %s", issue.Branch, msg)
 		case services.IssueEntryLinks:
 			msg = fmt.Sprintf("%s is missing links into shared install %s: %s", issue.PM.DepsDir, issue.TargetName(), issue.MissingSummary())
+			output.Error("  %s: %s", issue.Branch, msg)
+		case services.IssueMissingTool:
+			msg = fmt.Sprintf("missing %s: %s not found in PATH", issue.PM.DepsDir, issue.Tool)
+			output.Warn("  %s: %s", issue.Branch, msg)
+		case services.IssueSupersededLink:
+			msg = fmt.Sprintf("%s links to shared install %s from %s, which another lockfile supersedes; --fix removes the links", issue.PM.DepsDir, issue.TargetName(), issue.PM.LockFiles[0])
 			output.Error("  %s: %s", issue.Branch, msg)
 		case services.IssueDamagedInstall:
 			msg = fmt.Sprintf("shared install %s is missing entries (emptied through a link, e.g. by npm ci); every worktree linked to it is broken", issue.TargetName())
@@ -292,6 +301,11 @@ func auditableWorktrees(fs afero.Fs, hub *hop.Hub) map[string]string {
 // repairs. depsManager.Fix deletes local dep folders and rewrites
 // symlinks, so it must never be reached in a preview.
 func fixDependencies(depsManager *services.DepsManager, issues []services.Issue, reclaimable int64, opts doctorOpts, r *doctorReport) {
+	// Nothing repairs a missing program.
+	issues = slices.DeleteFunc(slices.Clone(issues), func(i services.Issue) bool { return i.Type == services.IssueMissingTool })
+	if len(issues) == 0 {
+		return
+	}
 	if !opts.mutating() {
 		output.Info("\n[dry-run] Would fix %d dependency issue(s)", len(issues))
 		if reclaimable > 0 {
@@ -305,6 +319,21 @@ func fixDependencies(depsManager *services.DepsManager, issues []services.Issue,
 	if err := depsManager.Fix(issues, false); err != nil {
 		output.Error("Failed to fix some issues: %v", err)
 		r.failed(doctorCheckDependencies, depsManager.RepoPath, "fix dependency issues: %v", err)
+		return
+	}
+	for _, unfixed := range depsManager.Unfixed() {
+		i := slices.IndexFunc(issues, func(i services.Issue) bool {
+			return i.WorktreePath == unfixed.WorktreePath && i.PM.Name == unfixed.PM.Name
+		})
+		if i < 0 {
+			continue
+		}
+		if issues[i].Type == services.IssueLocalFolder {
+			reclaimable -= issues[i].Size
+		}
+		issues = slices.Delete(issues, i, i+1)
+	}
+	if len(issues) == 0 {
 		return
 	}
 	output.Info("Fixed %d dependency issue(s)", len(issues))

@@ -87,6 +87,9 @@ type PackageManager struct {
 	LockFiles   []string // Lockfile paths (in priority order)
 	DepsDir     string   // Where deps get installed
 	InstallCmd  []string // Install command
+	// projectEnv is UV_PROJECT_ENVIRONMENT, for the built-in uv, until
+	// detection resolves it against a worktree (forWorktree).
+	projectEnv string
 	// skipReason, when set, is why this manager's install is left to the
 	// user: detected, but never installed or audited.
 	skipReason string
@@ -167,6 +170,11 @@ func (pm *PackageManager) Install(targetDir string, worktreePath string) error {
 			return fmt.Errorf("failed to run go install command: %w", err)
 		}
 		return nil
+	}
+
+	// uv is kept to the worktree's environment, whatever its command.
+	if pm.Name == "uv" {
+		return pm.runInVenv(worktreePath, filepath.Join(worktreePath, pm.DepsDir))
 	}
 
 	// For other package managers, run install command
@@ -336,6 +344,7 @@ func detectAllPackageManagers(fs afero.Fs, worktreePath string, availablePMs []P
 		}
 
 		if found {
+			pm = pm.forWorktree(worktreePath)
 			// Verify at least one lockfile exists
 			hasLockfile := false
 			for _, lockFile := range pm.LockFiles {
