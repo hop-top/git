@@ -27,6 +27,7 @@ clone keeps it in the data home, so that is `$GIT_HOP_DATA_HOME/<org>/<repo>/dep
 │   ├── 789ghi/vendor/          # Hash of composer.lock
 │   ├── .registry.json          # Tracks which branches use which deps
 │   ├── .installing/            # Records of unfinished installs
+│   ├── .local/                 # Lockfiles whose installs stay in the worktree
 │   └── .locks/                 # See Concurrent runs
 └── hop.json
 ```
@@ -348,15 +349,38 @@ worktree, install in parallel.
 
 A second run that needs a locked directory prints what it is waiting for and
 waits up to 10 seconds. If the first run is still going, it leaves those
-dependencies to it and goes on:
+dependencies to it and goes on.
+
+#### Worktrees with the same lockfile
+
+One run makes a shared install. Other worktrees that need it while it is
+being made print that they are waiting, then link the result without
+installing. This wait lasts as long as the install, up to 10 minutes;
+Ctrl-C ends it. A run that gives up does not install, leaves the worktree's
+dependency directory as it was and says so: once the other run has finished,
+`git hop doctor --fix` sets it up.
+
+If the install fails or its run is killed, a waiting run makes it instead.
+Waiting runs take that over one at a time, so an install that always fails
+is tried once by each of them.
+
+Installs that [stay in the worktree](#installs-that-stay-in-the-worktree)
+are not waited for. pnpm, pip and uv installs are known to stay there, so
+several worktrees install them at once. Others, such as workspaces, are only
+known to once a first install has finished: runs waiting for it then install
+together, and later ones do not wait.
+
+An install appears in the store only once complete: it is moved in beside
+its place and renamed. A failed install writes nothing to the store, and a
+present, complete install is never replaced or removed by another.
 
 | Command | While another run installs |
 |---------|----------------------------|
-| `git hop add` | Waits, warns which managers it left, finishes the add. Does not report the dependencies installed or publish `deps.installed` |
-| `git hop env start` | Waits, warns, starts the environment without reporting the dependencies ready. They may be incomplete until the other run ends |
-| `git hop doctor` | Does not wait. Warns that an install is running; exit status 0 |
-| `git hop doctor --fix` | Waits before repairing. Still locked: leaves it. A broken one left this way is not fixed (exit status 1); a warning stays a warning |
-| `git hop env gc` | Does not wait for installs. Keeps the shared installs they are making or linking and lists them as `kept` |
+| `git hop add` | Waits (same lockfile: up to 10 minutes; same directory: 10 seconds), then links. If it gives up, warns which managers it left and finishes the add, without reporting the dependencies installed or publishing `deps.installed` |
+| `git hop env start` | Waits the same way. If it gives up, warns and starts the environment without reporting the dependencies ready |
+| `git hop doctor` | Does not wait. Warns that an install is running in a locked directory; exit status 0 |
+| `git hop doctor --fix` | Waits the same way before repairing. If it gives up, leaves it. A broken one left this way is not fixed (exit status 1); a warning stays a warning |
+| `git hop env gc` | Does not wait for installs. Keeps the shared installs they are making, waiting for or linking and lists them as `kept` |
 
 When `doctor` could not check or repair a directory for a lock, its last
 line says how many and why, and it does not call the installation healthy.
@@ -377,8 +401,8 @@ A run that waited reads the lockfile again, so it installs what is there
 now.
 
 The locks are operating-system file locks in `<hopspace>/deps/.locks/`. A
-run that is killed holds nothing; its install stays recorded as unfinished.
-A package manager that outlives a killed git-hop is not covered: stop it
+run that is killed holds nothing; its install stays recorded as unfinished,
+and the next run makes it again. A package manager that outlives a killed git-hop is not covered: stop it
 before running git-hop again.
 
 On a filesystem without file locks, as some NFS, SMB and FUSE mounts are,
@@ -387,14 +411,11 @@ commands on the repository at the same time. Other parts of git-hop that
 lock their files, such as `add` recording the new branch in `hop.json`,
 still fail there.
 
-The locks do not cover two cases:
+Without file locks, two runs with the same lockfile both install; neither
+removes or replaces the complete install the other put in the store.
 
-- Two worktrees installing the same lockfile for the first time each install
-  and each replace the shared install. If the first of them fails after the
-  other has succeeded, its cleanup can delete the install the other worktree
-  already links.
-- `.registry.json` is not locked. Runs saving it at once can lose whole
-  entries, and a run can read a half-written file and fail to parse it.
+The locks do not cover `.registry.json`. Runs saving it at once can lose
+whole entries, and a run can read a half-written file and fail to parse it.
 
 ## Custom Package Managers
 
@@ -869,8 +890,8 @@ Multiple branches can safely share the same dependency installation:
 - Removing entries of one worktree's `node_modules` removes its links
   only; writing a file inside a linked package directory writes into the
   install every linked worktree uses
-
-However, avoid running installs for the **same lockfile hash** simultaneously in different terminals, as this could corrupt the shared installation.
+- Worktrees set up at the same time with the same lockfile wait for one
+  install (see [Concurrent runs](#concurrent-runs))
 
 ## Best Practices
 
