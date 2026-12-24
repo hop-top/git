@@ -11,36 +11,61 @@ import (
 	"hop.top/git/internal/services"
 )
 
-// --fix records no repair for what it could not repair: a warning about a
-// missing tool, or a repair that turned out to need one.
-func TestFixDependencies_MissingToolIsNotRecordedAsRepaired(t *testing.T) {
-	hopspace := t.TempDir()
-	wt := filepath.Join(hopspace, "hops", "one")
-	require.NoError(t, os.MkdirAll(wt, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(wt, "m.lock"), []byte("m\n"), 0o644))
-	pm := services.PackageManager{
-		Name: "missing", DetectFiles: []string{"m.lock"}, LockFiles: []string{"m.lock"},
-		DepsDir: "mdeps", InstallCmd: []string{"no-such-tool-for-git-hop"},
-	}
-	fs := afero.NewOsFs()
-	registry, err := services.LoadRegistry(fs, hopspace)
-	require.NoError(t, err)
-	dm := services.NewDepsManagerFromParts(fs, hopspace, registry, []services.PackageManager{pm}, nil)
-	issue := func(kind services.IssueType) services.Issue {
-		return services.Issue{Type: kind, WorktreePath: wt, Branch: "one", PM: pm, ExpectedHash: "abc123"}
-	}
-
-	for name, kind := range map[string]services.IssueType{
-		"warning":       services.IssueMissingTool,
-		"failed repair": services.IssueBrokenSymlink,
-	} {
-		for _, opts := range []doctorOpts{{fix: true}, {fix: true, dryRun: true}} {
-			if kind == services.IssueBrokenSymlink && opts.dryRun {
-				continue
+// A missing tool on its own is a warning. A broken install that cannot be
+// repaired because the tool is missing is still an error, also when another
+// repair of the same branch lands: doctor's records name the branch only.
+func TestFixDependencies_UnrepairableIssueStaysUnresolved(t *testing.T) {
+	for name, opts := range map[string]doctorOpts{"fix": {fix: true}, "dry run": {fix: true, dryRun: true}} {
+		t.Run(name, func(t *testing.T) {
+			hopspace := t.TempDir()
+			wt := filepath.Join(hopspace, "hops", "one")
+			require.NoError(t, os.MkdirAll(filepath.Join(wt, "mdeps"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "m.lock"), []byte("m\n"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "n.lock"), []byte("n\n"), 0o644))
+			missing := services.PackageManager{
+				Name: "missing", DetectFiles: []string{"m.lock"}, LockFiles: []string{"m.lock"},
+				DepsDir: "mdeps", InstallCmd: []string{"no-such-tool-for-git-hop"},
 			}
+			working := services.PackageManager{
+				Name: "working", DetectFiles: []string{"n.lock"}, LockFiles: []string{"n.lock"},
+				DepsDir: "ndeps", InstallCmd: []string{"sh", "-c", "mkdir -p ndeps/a"},
+			}
+			fs := afero.NewOsFs()
+			registry, err := services.LoadRegistry(fs, hopspace)
+			require.NoError(t, err)
+			dm := services.NewDepsManagerFromParts(fs, hopspace, registry, []services.PackageManager{missing, working}, nil)
+			issues, err := dm.Audit(map[string]string{"one": wt})
+			require.NoError(t, err)
+			require.Len(t, issues, 2)
 			r := &doctorReport{}
-			fixDependencies(dm, []services.Issue{issue(kind)}, 0, opts, r)
-			assert.Empty(t, r.records, name)
-		}
+			for _, issue := range issues {
+				r.fixableIssue(doctorCheckDependencies, issue.Branch, "%s", issue.PM.DepsDir)
+			}
+
+			fixDependencies(dm, issues, 0, opts, r)
+
+			assert.Error(t, doctorResult(*r), "an error is left unrepaired")
+			kinds := map[string][]string{}
+			for _, rec := range r.records {
+				kinds[rec.Kind] = append(kinds[rec.Kind], rec.Message)
+			}
+			repaired := doctorKindFixed
+			if opts.dryRun {
+				repaired = doctorKindWouldFix
+			}
+			assert.Equal(t, []string{"repair ndeps"}, kinds[repaired])
+			assert.Equal(t, []string{"repair mdeps: no-such-tool-for-git-hop not found in PATH"}, kinds[doctorKindFailed])
+			assert.Equal(t, 1, r.fixed)
+		})
 	}
+}
+
+func TestFixDependencies_MissingToolAloneIsAWarning(t *testing.T) {
+	r := &doctorReport{}
+	r.record(doctorKindWarning, doctorCheckDependencies, "one", "missing mdeps: tool not found in PATH")
+
+	fixDependencies(nil, []services.Issue{{Type: services.IssueMissingTool, Branch: "one"}}, 0, doctorOpts{fix: true}, r)
+
+	assert.NoError(t, doctorResult(*r))
+	assert.Len(t, r.records, 1)
 }

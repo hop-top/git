@@ -56,3 +56,28 @@ func (m *DepsManager) endInstall(depsDir string) {
 		_ = m.fs.Remove(filepath.Dir(path))
 	}
 }
+
+// DropInstallRecords forgets the unfinished installs of the worktree at
+// worktreePath, for when it is removed or a new one is made there: the
+// environment found at that path later is not the one git-hop was
+// building. Failures are not reported: a record left behind only makes the
+// next install run again.
+func DropInstallRecords(fs afero.Fs, hopspacePath, worktreePath string) {
+	dir := filepath.Join(DepsStorePath(hopspacePath), pendingDir)
+	records, err := afero.ReadDir(fs, dir)
+	if err != nil {
+		return
+	}
+	worktree := state.ResolvePath(worktreePath)
+	for _, record := range records {
+		path := filepath.Join(dir, record.Name())
+		depsDir, err := afero.ReadFile(fs, path)
+		if err != nil || !isBelow(state.ResolvePath(strings.TrimSpace(string(depsDir))), worktree) {
+			continue
+		}
+		_ = fs.Remove(path)
+	}
+	if empty, err := afero.IsEmpty(fs, dir); err == nil && empty {
+		_ = fs.Remove(dir)
+	}
+}
