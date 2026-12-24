@@ -304,6 +304,7 @@ worktrees instead, set `nodeLinker: node-modules`.
 `cargo fetch`, which fills Cargo's own source cache (shared by every
 project) and writes nothing in the worktree. `target/` is never linked into
 the store, moved or deleted, and `doctor` and `env gc` leave it as it is.
+That holds for the `target/` of a project below the root (`rs/target/`) too.
 
 With [`hop.add.cloneCargoTarget`](configuration.md#hopaddclonecargotarget)
 set (off by default), `git hop add` also clones the `target/` of the

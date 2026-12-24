@@ -328,6 +328,13 @@ into the new one, never overwriting anything, skipping directories the
 dependency layer owns, and skipping anything over
 `hop.add.copyIgnoredMaxSize`.
 
+A Cargo `target/` is never copied, at any depth: it is one worktree's build
+output (see [`hop.add.cloneCargoTarget`](#hopaddclonecargotarget) for reusing
+it). git-hop knows one by the `CACHEDIR.TAG` Cargo writes in it, with or
+without a `Cargo.toml` beside it, and leaves it out before sizing it. The
+`target/` folders of other tools are copied like any other entry, and so is a
+symbolic link named `target`.
+
 ```bash
 # Opt out for one worktree, or for good
 git hop add feature-x --no-copy-ignored
@@ -522,10 +529,46 @@ removes it; one left by a killed run is removed by the next `git hop add`
 that clones. Builds in the source wait while it is being cloned; several
 `git hop add` runs can clone from one source at once.
 
+#### Projects below the worktree root
+
+A repository often keeps its Rust code in a folder such as `rs/` or
+`sdk/rs/`. Besides the root, each folder holding a `Cargo.lock` that git
+tracks is a project of its own, unless a part of its path is `testdata`,
+`fixtures`, `__fixtures__`, `examples`, `vendor` or `target`. The disk is not
+searched, so a `Cargo.lock` that git ignores or does not track is not found,
+and a `Cargo.toml` below the root without a tracked `Cargo.lock` gets no
+clone and no line. A `Cargo.lock` left in a folder that the workspace above
+it lists in `members` is not a project either: Cargo builds that folder into
+the workspace's `target/`.
+
+Everything above holds for each project separately: its own `Cargo.lock`,
+toolchain file and Cargo config as they apply from its folder, its own
+`target/` rules and locks, and its own source, so one worktree can supply
+`rs/target/` and another `sdk/rs/target/`. A project folder reached through a
+symbolic link, in the source or in the new worktree, is refused, and a link that leads out of a
+project's `target/` is named from the worktree root (`rs/target/…`). The two
+settings cover all projects. `git hop add` prints one line per project as it
+finishes it. `--dry-run` lists the projects of the worktree it starts from;
+an existing branch with other projects can differ.
+
+```text
+Cloned rs/target/ from /src/repo/hops/main (copy-on-write)
+Did not clone sdk/rs/target/: no sibling worktree with the same Cargo.lock has a built target/
+```
+
+Projects that share one target directory through `CARGO_TARGET_DIR` or
+`build.target-dir` are skipped like any other relocated target.
+
+No Cargo `target/` is part of the
+[ignored-file copy](#hopaddcopyignored), whether these settings are on or
+off.
+
+[`git hop doctor`](dependency-sharing.md#cargo-target) reports a `target`
+linked into the deps store at the worktree root only: that is where an
+earlier release could make such a link.
+
 #### Limits
 
-- Only a project with `Cargo.toml` and `Cargo.lock` at the worktree root is
-  covered.
 - Cargo decides what to rebuild from the files each build recorded. Where a
   build script's output or a unit's dependency list names a file of the
   source worktree (a script that finds the workspace through `OUT_DIR` and
@@ -543,6 +586,8 @@ that clones. Builds in the source wait while it is being cloned; several
   source's output.
 - A project that compiles a `cxx` bridge gets no clone: `cxx-build` puts
   links in `target/` that lead out of it.
+- A Cargo config moved between the root and a project folder, with the same
+  content, counts as the same config.
 
 ### `hop.add.fetch`
 
