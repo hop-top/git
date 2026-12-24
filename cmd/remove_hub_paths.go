@@ -95,6 +95,7 @@ func removedHubAt(fs afero.Fs, st *state.State, hub *hop.Hub, hubPath string) re
 		spellings.add(e.hub, e.worktree)
 	}
 	own := ownWorktrees(fs, hub, hubPath)
+	var left []hubWorktree
 	for i, e := range slices.Concat(entries, ports) {
 		// Under a path that never led elsewhere it is this hub's.
 		if !r.is(e.hub) || !throughLink(e.hub) {
@@ -112,11 +113,19 @@ func removedHubAt(fs afero.Fs, st *state.State, hub *hop.Hub, hubPath string) re
 			continue
 		}
 		key := state.WorktreeKey(e.hub)
-		r.others[hubWorktree{key, state.WorktreeKey(e.worktree)}] = true
-		// prune leaves a gone worktree's ports entry, so one alone is no
-		// sign of another hub: that hub has a record too.
-		if left := i >= len(entries) && missing; !left && !slices.Contains(r.mixed, key) {
+		other := hubWorktree{key, state.WorktreeKey(e.worktree)}
+		r.others[other] = true
+		if i >= len(entries) && missing {
+			left = append(left, other)
+		} else if !slices.Contains(r.mixed, key) {
 			r.mixed = append(r.mixed, key)
+		}
+	}
+	// prune leaves a gone worktree's ports entry, so one alone is no sign
+	// of another hub, which has a record too: without one it is this hub's.
+	for _, e := range left {
+		if !slices.Contains(r.mixed, e.hub) {
+			delete(r.others, e)
 		}
 	}
 	slices.Sort(r.mixed)
