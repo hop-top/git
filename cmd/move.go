@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/spf13/afero"
@@ -75,8 +74,8 @@ to do on the remote.`,
 			// Verify cwd is inside this branch's worktree
 			if bc, ok := hub.Config.Branches[oldBranch]; ok {
 				absWorktree, _ := filepath.Abs(config.ResolveWorktreePath(bc.Path, hubPath))
-				absCwd, _ := filepath.Abs(cwd)
-				if absCwd != absWorktree && !strings.HasPrefix(absCwd, absWorktree+string(filepath.Separator)) {
+				// Refused too when it cannot be told.
+				if inside, _ := cwdWithin(cwd, absWorktree); !inside {
 					output.Fatal("Current directory is not inside the worktree for branch '%s'.", oldBranch)
 				}
 			} else {
