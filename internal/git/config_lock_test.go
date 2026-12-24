@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"hop.top/git/internal/filelock"
+	"hop.top/git/internal/testenv"
 )
 
 // gitOut runs real git in dir and returns its trimmed output.
@@ -64,43 +65,77 @@ func noGitWait(t *testing.T) {
 	t.Setenv("GIT_CONFIG_VALUE_0", "0")
 }
 
-// lockConfig takes config.lock as another program would, for d; 0 keeps it.
-func lockConfig(t *testing.T, repo string, d time.Duration) string {
+// lockConfig takes config.lock as another program would, and keeps it.
+func lockConfig(t *testing.T, repo string) string {
 	t.Helper()
 	noGitWait(t)
 	lock := filepath.Join(repo, ".git", "config.lock")
 	require.NoError(t, os.WriteFile(lock, nil, 0o644))
-	if d > 0 {
-		timer := time.AfterFunc(d, func() { _ = os.Remove(lock) })
-		t.Cleanup(func() { timer.Stop() })
-	}
 	return lock
 }
 
-// lockingRunner takes config.lock for a moment right before the first git
-// command that starts with before: a writer arriving between two of
-// git-hop's commands.
-type lockingRunner struct {
-	RealRunner
-	t      *testing.T
-	repo   string
-	before string
-	once   sync.Once
+// lockForOneRefusal holds config.lock until git has refused a write.
+func lockForOneRefusal(t *testing.T, repo string) (refused func() int) {
+	t.Helper()
+	lock := lockConfig(t, repo)
+	return testenv.GitShim{ReleaseLock: lock}.Install(t)
 }
 
-func (r *lockingRunner) RunInDir(dir, cmd string, args ...string) (string, error) {
-	if strings.HasPrefix(strings.Join(args, " "), r.before) {
-		r.once.Do(func() { lockConfig(r.t, r.repo, 500*time.Millisecond) })
+// releaseOnWait holds config.lock until git-hop waits for it, and returns
+// how many waits it has started.
+func releaseOnWait(t *testing.T, repo string) (waits *int) {
+	t.Helper()
+	lock := lockConfig(t, repo)
+	waits = new(int)
+	old := onConfigWait
+	t.Cleanup(func() { onConfigWait = old })
+	onConfigWait = func() {
+		*waits++
+		require.NoError(t, os.Remove(lock))
 	}
-	return r.RealRunner.RunInDir(dir, cmd, args...)
+	return waits
+}
+
+// hookRunner runs after once a git command starting with when has run: a
+// writer arriving between two of git-hop's commands. before runs ahead of
+// the first such command.
+type hookRunner struct {
+	RealRunner
+	when          string
+	before, after func()
+	once          sync.Once
+}
+
+func (r *hookRunner) RunInDir(dir, cmd string, args ...string) (string, error) {
+	if !strings.HasPrefix(strings.Join(args, " "), r.when) {
+		return r.RealRunner.RunInDir(dir, cmd, args...)
+	}
+	var out string
+	var err error
+	ran := false
+	r.once.Do(func() {
+		ran = true
+		if r.before != nil {
+			r.before()
+		}
+		out, err = r.RealRunner.RunInDir(dir, cmd, args...)
+		if r.after != nil {
+			r.after()
+		}
+	})
+	if !ran {
+		return r.RealRunner.RunInDir(dir, cmd, args...)
+	}
+	return out, err
 }
 
 func TestCreateWorktree_ConfigLockedForAMoment(t *testing.T) {
 	hub := initRepoWithRemote(t)
 	path := filepath.Join(t.TempDir(), "wt")
-	lockConfig(t, hub, time.Second)
+	refused := lockForOneRefusal(t, hub)
 
 	require.NoError(t, New().CreateWorktree(hub, "feat", path, "refs/remotes/origin/main", true, ""))
+	assert.Equal(t, 1, refused())
 
 	assert.Equal(t, tracksOriginMain(), branchSettings(t, hub, "feat"))
 	assert.FileExists(t, filepath.Join(path, "seed"))
@@ -110,7 +145,7 @@ func TestCreateWorktree_StaleConfigLock(t *testing.T) {
 	shortRetry(t, 300*time.Millisecond)
 	hub := initRepoWithRemote(t)
 	path := filepath.Join(t.TempDir(), "wt")
-	lock := lockConfig(t, hub, 0)
+	lock := lockConfig(t, hub)
 
 	err := New().CreateWorktree(hub, "feat", path, "refs/remotes/origin/main", true, "")
 
@@ -133,7 +168,7 @@ func TestCreateWorktree_StaleConfigLock(t *testing.T) {
 // A branch that tracks nothing writes no config, so no lock stops it.
 func TestCreateWorktree_StaleConfigLockNothingToWrite(t *testing.T) {
 	hub := initRepoWithRemote(t)
-	lockConfig(t, hub, 0)
+	lockConfig(t, hub)
 
 	require.NoError(t, New().CreateWorktree(hub, "feat", filepath.Join(t.TempDir(), "wt"), "main", true, ""))
 }
@@ -249,10 +284,11 @@ func TestWorktreeAdd_GuessedRemoteBranch(t *testing.T) {
 		},
 	}
 	for name, add := range add {
-		for _, remotes := range [][]string{{"origin"}, {"fork"}, {"origin", "fork"}} {
+		for _, remotes := range [][]string{{"origin"}, {"fork"}, {"team/a"}, {"origin", "fork"}} {
 			t.Run(name+" "+strings.Join(remotes, "+"), func(t *testing.T) {
 				hub := initRepoWithRemote(t)
 				gitOut(t, hub, "remote", "add", "fork", gitOut(t, hub, "remote", "get-url", "origin"))
+				gitOut(t, hub, "remote", "add", "team/a", gitOut(t, hub, "remote", "get-url", "origin"))
 				for _, remote := range remotes {
 					gitOut(t, hub, "update-ref", "refs/remotes/"+remote+"/theirs", "HEAD")
 				}
@@ -261,9 +297,10 @@ func TestWorktreeAdd_GuessedRemoteBranch(t *testing.T) {
 					want = "origin" // not the first listed
 					gitOut(t, hub, "config", "checkout.defaultRemote", want)
 				}
-				lockConfig(t, hub, time.Second)
+				refused := lockForOneRefusal(t, hub)
 
 				require.NoError(t, add(hub, filepath.Join(t.TempDir(), "wt")))
+				assert.Equal(t, 1, refused())
 
 				assert.Equal(t, []string{"merge refs/heads/theirs", "remote " + want},
 					branchSettings(t, hub, "theirs"))
@@ -275,9 +312,10 @@ func TestWorktreeAdd_GuessedRemoteBranch(t *testing.T) {
 func TestDeleteLocalBranch_ConfigLockedForAMoment(t *testing.T) {
 	hub := initRepoWithRemote(t)
 	gitOut(t, hub, "branch", "feat", "origin/main")
-	lockConfig(t, hub, 500*time.Millisecond)
+	waits := releaseOnWait(t, hub)
 
 	require.NoError(t, New().DeleteLocalBranch(hub, "feat"))
+	assert.Equal(t, 1, *waits)
 
 	assert.Empty(t, gitOut(t, hub, "branch", "--list", "feat"))
 	assert.Empty(t, branchSettings(t, hub, "feat"))
@@ -287,7 +325,7 @@ func TestDeleteLocalBranch_StaleConfigLock(t *testing.T) {
 	shortRetry(t, 300*time.Millisecond)
 	hub := initRepoWithRemote(t)
 	gitOut(t, hub, "branch", "feat", "origin/main")
-	lockConfig(t, hub, 0)
+	lockConfig(t, hub)
 
 	require.NoError(t, New().DeleteLocalBranch(hub, "feat"))
 
@@ -300,14 +338,20 @@ func TestRenameBranch_ConfigLocked(t *testing.T) {
 			hub := initRepoWithRemote(t)
 			gitOut(t, hub, "branch", "feat", "origin/main")
 			g := New()
+			happened := func() int { return 0 }
 			if early {
-				lockConfig(t, hub, 500*time.Millisecond)
+				waits := releaseOnWait(t, hub)
+				happened = func() int { return *waits }
 			} else {
-				g = New(WithRunner(&lockingRunner{t: t, repo: hub, before: "branch -m"}))
+				noGitWait(t)
+				lock := filepath.Join(hub, ".git", "config.lock")
+				happened = testenv.GitShim{ReleaseLock: lock}.Install(t)
+				g = New(WithRunner(&hookRunner{when: "branch -m", before: func() { lockConfig(t, hub) }}))
 			}
 
 			require.NoError(t, g.RenameBranch(hub, "feat", "renamed"))
 
+			assert.Equal(t, 1, happened())
 			assert.Equal(t, tracksOriginMain(), branchSettings(t, hub, "renamed"))
 			assert.Empty(t, branchSettings(t, hub, "feat"))
 		})
@@ -318,7 +362,7 @@ func TestRenameBranch_StaleConfigLockRenamesNothing(t *testing.T) {
 	shortRetry(t, 300*time.Millisecond)
 	hub := initRepoWithRemote(t)
 	gitOut(t, hub, "branch", "feat", "origin/main")
-	lockConfig(t, hub, 0)
+	lockConfig(t, hub)
 
 	err := New().RenameBranch(hub, "feat", "renamed")
 
@@ -328,13 +372,13 @@ func TestRenameBranch_StaleConfigLockRenamesNothing(t *testing.T) {
 
 func TestWriteConfig_RetriesOnlyALockThatExists(t *testing.T) {
 	shortRetry(t, 100*time.Millisecond)
-	hub := initRepoWithRemote(t)
 	for stderr, retried := range map[string]bool{
 		"error: could not lock config file config: File exists\n":       true,
 		"error: could not lock config file config\nfatal: renamed\n":    true,
 		"error: could not lock config file config: Permission denied\n": false,
 		"fatal: a branch named 'x' already exists\n":                    false,
 	} {
+		hub := initRepoWithRemote(t) // a hub waited for is not waited for again
 		calls := 0
 		err := WriteConfig(New().Runner, hub, func() error {
 			calls++
@@ -344,4 +388,157 @@ func TestWriteConfig_RetriesOnlyALockThatExists(t *testing.T) {
 		assert.Equal(t, retried, calls > 1, "%q: %d calls", stderr, calls)
 		assert.Equal(t, retried, errors.Is(err, ErrConfigLocked), "%q", stderr)
 	}
+}
+
+func TestCreateWorktree_ConfigLockedTranslated(t *testing.T) {
+	hub := initRepoWithRemote(t)
+	t.Setenv("LANG", "fr_FR.UTF-8")
+	t.Setenv("LC_ALL", "fr_FR.UTF-8")
+	lock := lockConfig(t, hub)
+	refused := testenv.GitShim{ReleaseLock: lock, Translate: true}.Install(t)
+
+	require.NoError(t, New().CreateWorktree(hub, "feat", filepath.Join(t.TempDir(), "wt"),
+		"refs/remotes/origin/main", true, ""))
+
+	assert.Equal(t, 1, refused())
+	assert.Equal(t, tracksOriginMain(), branchSettings(t, hub, "feat"))
+}
+
+// git has made the branch by the time it fails to write the upstream, for
+// whatever reason: the branch goes, and git's error is the one reported.
+func TestCreateWorktree_ConfigFailureAfterTheBranch(t *testing.T) {
+	hub := initRepoWithRemote(t)
+	testenv.GitShim{FailBranch: true}.Install(t)
+
+	err := New().CreateWorktree(hub, "feat", filepath.Join(t.TempDir(), "wt"),
+		"refs/remotes/origin/main", true, "")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "No space left on device")
+	assert.NotContains(t, err.Error(), "already exists")
+	assert.Empty(t, gitOut(t, hub, "branch", "--list", "feat"))
+}
+
+// commitElsewhere checks branch out in a worktree of its own and commits.
+func commitElsewhere(t *testing.T, hub, branch string, add ...string) (path, commit string) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "other")
+	gitOut(t, hub, append([]string{"worktree", "add", "-q"}, append(add, path, branch)...)...)
+	require.NoError(t, os.WriteFile(filepath.Join(path, "theirs"), []byte("x\n"), 0o644))
+	gitOut(t, path, "add", "theirs")
+	gitOut(t, path, "commit", "-q", "-m", "theirs")
+	return path, gitOut(t, path, "rev-parse", "HEAD")
+}
+
+// Another program takes the new branch up between git's refusal and its
+// deletion: nothing of theirs is undone, and the error says where it stands.
+func TestCreateWorktree_BranchTakenUpBeforeItIsUndone(t *testing.T) {
+	for name, tc := range map[string]struct {
+		take func(t *testing.T, hub string) string
+		says string
+	}{
+		"checked out and committed to": {func(t *testing.T, hub string) string {
+			_, commit := commitElsewhere(t, hub, "feat")
+			return commit
+		}, "checked out at"},
+		"checked out": {func(t *testing.T, hub string) string {
+			path := filepath.Join(t.TempDir(), "other")
+			gitOut(t, hub, "worktree", "add", "-q", path, "feat")
+			return gitOut(t, path, "rev-parse", "HEAD")
+		}, "checked out at"},
+		"moved": {func(t *testing.T, hub string) string {
+			commit := gitOut(t, hub, "commit-tree", "-p", "feat", "-m", "theirs", "feat^{tree}")
+			gitOut(t, hub, "update-ref", "refs/heads/feat", commit)
+			return commit
+		}, "could not be deleted"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shortRetry(t, 300*time.Millisecond)
+			hub := initRepoWithRemote(t)
+			lockConfig(t, hub)
+			var commit string
+			g := New(WithRunner(&hookRunner{when: "branch feat", after: func() { commit = tc.take(t, hub) }}))
+
+			err := g.CreateWorktree(hub, "feat", filepath.Join(t.TempDir(), "wt"),
+				"refs/remotes/origin/main", true, "")
+
+			require.ErrorIs(t, err, ErrBranchKept)
+			assert.Contains(t, err.Error(), tc.says)
+			assert.Contains(t, err.Error(), "could not lock config file")
+			assert.Equal(t, commit, gitOut(t, hub, "rev-parse", "refs/heads/feat"))
+		})
+	}
+}
+
+// While git-hop waits there is no branch of its own: one made then by
+// another program is that program's, as for any branch that exists.
+func TestCreateWorktree_BranchCreatedDuringTheWait(t *testing.T) {
+	hub := initRepoWithRemote(t)
+	lockConfig(t, hub)
+	var commit string
+	var once sync.Once
+	old := onConfigPause
+	t.Cleanup(func() { onConfigPause = old })
+	onConfigPause = func() {
+		once.Do(func() {
+			assert.Empty(t, gitOut(t, hub, "branch", "--list", "feat"))
+			_, commit = commitElsewhere(t, hub, "main", "--no-track", "-b", "feat")
+		})
+	}
+
+	err := New().CreateWorktree(hub, "feat", filepath.Join(t.TempDir(), "wt"),
+		"refs/remotes/origin/main", true, "")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already exists")
+	assert.Equal(t, commit, gitOut(t, hub, "rev-parse", "refs/heads/feat"))
+}
+
+func TestCreateWorktree_KilledDuringTheWait(t *testing.T) {
+	const hubEnv, pausedEnv = "HOP_TEST_KILL_HUB", "HOP_TEST_KILL_PAUSED"
+	if hub := os.Getenv(hubEnv); hub != "" {
+		onConfigPause = func() {
+			_ = os.WriteFile(os.Getenv(pausedEnv), nil, 0o644)
+			time.Sleep(time.Hour)
+		}
+		_ = New().CreateWorktree(hub, "feat", hub+"-wt", "refs/remotes/origin/main", true, "")
+		return
+	}
+	hub := initRepoWithRemote(t)
+	lockConfig(t, hub)
+	paused := filepath.Join(t.TempDir(), "paused")
+	child := exec.Command(os.Args[0], "-test.run=^TestCreateWorktree_KilledDuringTheWait$")
+	child.Env = append(os.Environ(), hubEnv+"="+hub, pausedEnv+"="+paused, "TMPDIR="+t.TempDir())
+	require.NoError(t, child.Start())
+	t.Cleanup(func() { _ = child.Process.Kill() })
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(paused)
+		return err == nil
+	}, 30*time.Second, 10*time.Millisecond)
+	require.NoError(t, child.Process.Kill())
+	_ = child.Wait()
+
+	assert.Empty(t, gitOut(t, hub, "branch", "--list", "feat"))
+}
+
+// Removing many branches must not wait out a stale lock for each.
+func TestDeleteLocalBranch_WaitsForAStaleLockOnce(t *testing.T) {
+	shortRetry(t, 200*time.Millisecond)
+	hub := initRepoWithRemote(t)
+	for _, branch := range []string{"a", "b", "c"} {
+		gitOut(t, hub, "branch", branch, "main")
+	}
+	lockConfig(t, hub)
+	waits := 0
+	old := onConfigWait
+	t.Cleanup(func() { onConfigWait = old })
+	onConfigWait = func() { waits++ }
+
+	for _, branch := range []string{"a", "b", "c"} {
+		require.NoError(t, New().DeleteLocalBranch(hub, branch))
+	}
+
+	assert.Equal(t, 1, waits)
+	assert.Equal(t, "* main", gitOut(t, hub, "branch", "--list"))
 }

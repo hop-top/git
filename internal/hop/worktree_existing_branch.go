@@ -93,6 +93,11 @@ func (m *WorktreeManager) reconcileExistingBranch(dir, branch, startPoint string
 		return e.Exists, err
 	}
 	err = git.WriteConfig(m.git, dir, func() error {
+		// Checked again for each try: the branch may have gained commits
+		// while this run waited.
+		if _, err := CheckExistingBranch(m.git, dir, branch, startPoint); err != nil {
+			return err
+		}
 		_, err := m.git.RunInDir(dir, "git", "branch", "-f", branch, startPoint)
 		return err
 	})

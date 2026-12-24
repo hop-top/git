@@ -1,6 +1,8 @@
 package git
 
 import (
+	"cmp"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,36 +14,107 @@ import (
 // createBranch creates branch at start with `git branch`, which sets its
 // upstream as `git worktree add -b` would (that command runs git branch
 // itself), but without a checkout and its hook. It returns false, nil when
-// git refused for a reason other than the config, for the caller's
-// `git worktree add` to report. A branch whose upstream could not be written
-// is deleted again, so that the next run does not take it as it is.
+// git refused before making the branch, for the caller's `git worktree add`
+// to report.
+//
+// git makes the branch before it writes the upstream. When that write fails
+// the branch is deleted at once, before any wait, and made again by the next
+// try: a run that is killed leaves none behind, and the next run does not
+// take a branch without its upstream as it is.
 func (g *Git) createBranch(dir, branch, start string, track bool) (bool, error) {
 	args := []string{"branch"}
 	if track {
 		args = append(args, "--track")
 	}
-	ours := false // a refused write left the branch behind
-	var refused error
+	args = append(args, branch, start)
+	var refused error // git's own error, when it made no branch
 	err := WriteConfig(g.Runner, dir, func() error {
-		run := slices.Clone(args)
-		if ours {
-			run = append(run, "-f")
+		refused = nil
+		existed := g.LocalBranchExists(dir, branch)
+		oid := g.startCommit(dir, start)
+		_, err := g.Runner.RunInDir(dir, "git", args...)
+		if err == nil {
+			return nil
 		}
-		_, refused = g.Runner.RunInDir(dir, "git", append(run, branch, start)...)
-		ours = ours || isConfigLocked(refused)
-		return refused
+		if existed || takenByAnother(err) {
+			refused = err
+			return err
+		}
+		made, probe := g.BranchExists(dir, branch)
+		if probe != nil {
+			return fmt.Errorf("%w: cannot tell whether '%s' was created: %w\n%v", ErrBranchKept, branch, probe, err)
+		}
+		if !made {
+			refused = err
+			return err
+		}
+		if undo := g.undoBranch(dir, branch, oid); undo != nil {
+			return fmt.Errorf("%w: '%s' was created and its upstream was not written; %v\n%v",
+				ErrBranchKept, branch, undo, err)
+		}
+		return err
 	})
-	switch {
-	case err == nil:
+	if err == nil {
 		return true, nil
-	case ours:
-		// update-ref writes no config, so config.lock does not stop it.
-		_, _ = g.Runner.RunInDir(dir, "git", "update-ref", "-d", "refs/heads/"+branch)
-		return false, err
-	case err == refused:
+	}
+	if refused != nil && err == refused {
 		return false, nil
 	}
 	return false, err
+}
+
+// takenByAnother reports whether git branch failed because the name or its
+// ref was in use, so that a branch now there is not this run's.
+func takenByAnother(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "already exists") || strings.Contains(msg, "cannot lock ref")
+}
+
+// startCommit is the commit git branch puts a branch at for start, "" when
+// it cannot be told.
+func (g *Git) startCommit(dir, start string) string {
+	out, err := g.Runner.RunInDir(dir, "git", "rev-parse", "--verify", "--quiet", start+"^{commit}")
+	if err != nil {
+		// git branch takes A...B for the merge base of the two.
+		a, b, ok := strings.Cut(start, "...")
+		if !ok {
+			return ""
+		}
+		out, err = g.Runner.RunInDir(dir, "git", "merge-base", cmp.Or(a, "HEAD"), cmp.Or(b, "HEAD"))
+		if err != nil {
+			return ""
+		}
+	}
+	return strings.TrimSpace(out)
+}
+
+// undoBranch deletes the branch this run made at oid, unless someone has
+// taken it up since: checked out, or moved. The error says which.
+func (g *Git) undoBranch(dir, branch, oid string) error {
+	ref := "refs/heads/" + branch
+	list, err := g.WorktreeListPorcelain(dir)
+	if err != nil {
+		return fmt.Errorf("it is left, as the worktrees cannot be listed: %w", err)
+	}
+	var path string
+	for line := range strings.Lines(list) {
+		line = strings.TrimRight(line, "\r\n")
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			path = p
+		}
+		if line == "branch "+ref {
+			return fmt.Errorf("it is left, as it is checked out at '%s' now", path)
+		}
+	}
+	if oid == "" {
+		return fmt.Errorf("it is left, as the commit it was created at is not known")
+	}
+	// update-ref writes no config, so config.lock does not stop it, and it
+	// deletes only a ref that is still at oid.
+	if _, err := g.Runner.RunInDir(dir, "git", "update-ref", "-d", ref, oid); err != nil {
+		return fmt.Errorf("it is left, as it could not be deleted at %s: %w", oid, err)
+	}
+	return nil
 }
 
 // addNewBranch is `git worktree add -b branch path start`, with the branch
@@ -74,9 +147,8 @@ func (g *Git) addNewBranch(dir, branch, path, start string, track bool) error {
 // follows writes no config. It does nothing when branch names a commit
 // already, or when no one remote branch of that name stands out.
 func (g *Git) createGuessedBranch(dir, branch string) error {
-	out, err := g.Runner.RunInDir(dir, "git", "for-each-ref", "--format=%(refname)", "refs/remotes/*/"+branch)
-	refs := strings.Fields(out)
-	if err != nil || len(refs) == 0 {
+	refs := g.remoteBranches(dir, branch)
+	if len(refs) == 0 {
 		return nil
 	}
 	if _, err := g.Runner.RunInDir(dir, "git", "rev-parse", "--verify", "--quiet", branch+"^{commit}"); err == nil {
@@ -90,8 +162,28 @@ func (g *Git) createGuessedBranch(dir, branch string) error {
 			return nil
 		}
 	}
-	_, err = g.createBranch(dir, branch, ref, false)
+	_, err := g.createBranch(dir, branch, ref, false)
 	return err
+}
+
+// remoteBranches are the tracking refs of branch, one per remote that has
+// it. A remote's name may hold slashes.
+func (g *Git) remoteBranches(dir, branch string) []string {
+	out, err := g.Runner.RunInDir(dir, "git", "remote")
+	remotes := strings.Fields(out)
+	if err != nil || len(remotes) == 0 {
+		return nil
+	}
+	want := make([]string, len(remotes))
+	for i, remote := range remotes {
+		want[i] = "refs/remotes/" + remote + "/" + branch
+	}
+	out, err = g.Runner.RunInDir(dir, "git", append([]string{"for-each-ref", "--format=%(refname)"}, want...)...)
+	if err != nil {
+		return nil
+	}
+	// A pattern also matches the refs under it.
+	return slices.DeleteFunc(strings.Fields(out), func(ref string) bool { return !slices.Contains(want, ref) })
 }
 
 // DeleteLocalBranch deletes a local branch

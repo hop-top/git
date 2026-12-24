@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/afero"
@@ -26,6 +27,10 @@ import (
 // ConfigLockName is the lock file, in the git common directory.
 const ConfigLockName = "git-hop-config.lock"
 
+// ErrBranchKept reports a new branch left without its upstream, because it
+// could not be deleted without losing what happened to it since.
+var ErrBranchKept = errors.New("branch left without its upstream")
+
 // ErrConfigLocked reports a config write that git kept refusing because
 // config.lock stayed. git-hop never deletes that file.
 var ErrConfigLocked = errors.New("could not lock config file")
@@ -38,6 +43,30 @@ var (
 	configLockWait = 30 * time.Second
 )
 
+// abandoned holds the git directories whose config.lock this run has waited
+// for in vain. It does not wait for one twice: removing many branches would
+// take that wait for each.
+var abandoned sync.Map
+
+// onConfigPause runs before each pause between two tries of a write, and
+// onConfigWait once as a wait for config.lock starts. Tests replace them.
+var (
+	onConfigPause = func() {}
+	onConfigWait  = func() {}
+)
+
+func gaveUp(common string) bool {
+	_, ok := abandoned.Load(common)
+	return ok
+}
+
+func giveUp(common string) error {
+	if common != "" {
+		abandoned.Store(common, true)
+	}
+	return configLockedError(common)
+}
+
 // WriteConfig runs write, which runs one git command that writes the shared
 // config of the repository at dir, while no other git-hop run does, and
 // again while git cannot lock the config. write must therefore be safe to
@@ -45,14 +74,18 @@ var (
 func WriteConfig(r CommandRunner, dir string, write func() error) error {
 	common := commonDir(r, dir)
 	deadline := time.Now().Add(configRetry)
+	if gaveUp(common) {
+		deadline = time.Now()
+	}
 	for pause := 10 * time.Millisecond; ; pause = min(pause*2, 200*time.Millisecond) {
 		err := underConfigLock(common, write)
 		if !isConfigLocked(err) {
 			return err
 		}
-		if time.Now().After(deadline) {
-			return configLockedError(common)
+		if !time.Now().Before(deadline) {
+			return giveUp(common)
 		}
+		onConfigPause()
 		// Uneven, so that waiting runs do not all come back at once.
 		time.Sleep(pause + rand.N(pause))
 	}
@@ -100,8 +133,8 @@ func isConfigLocked(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrConfigLocked) {
-		return false // already retried
+	if errors.Is(err, ErrConfigLocked) || errors.Is(err, ErrBranchKept) {
+		return false // already retried, or not to be
 	}
 	for line := range strings.Lines(err.Error()) {
 		_, rest, found := strings.Cut(line, "could not lock config file ")
@@ -131,12 +164,22 @@ func awaitConfig(common string) error {
 		return nil
 	}
 	lock := filepath.Join(common, "config.lock")
-	for deadline := time.Now().Add(configRetry); ; time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Lstat(lock); err != nil {
-			return nil
-		}
+	there := func() bool {
+		_, err := os.Lstat(lock)
+		return err == nil
+	}
+	if !there() {
+		abandoned.Delete(common)
+		return nil
+	}
+	if gaveUp(common) {
+		return configLockedError(common)
+	}
+	onConfigWait()
+	for deadline := time.Now().Add(configRetry); there(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			return configLockedError(common)
+			return giveUp(common)
 		}
 	}
+	return nil
 }
