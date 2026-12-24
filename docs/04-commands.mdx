@@ -797,7 +797,8 @@ recorded under another path of a hub too. Then the hub's state entry for
 that path stays and the hopspace is kept. A worktree that no longer
 exists, recorded by a path that goes through no symlink, goes with the
 hub, as does a `ports.json` or `volumes.json` entry that names no
-worktree.
+worktree, or one that does not exist while nothing else is recorded under
+that path for another hub.
 
 It is also kept when it cannot be told whether another hub uses it. The
 line naming the hopspace says which hub or file that is, and the hub
