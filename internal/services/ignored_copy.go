@@ -83,6 +83,8 @@ const (
 	// SkipVenv marks a Python virtual environment: it holds absolute
 	// paths, so a copy would still point into the source worktree.
 	SkipVenv SkipReason = "virtual-environment"
+	// SkipCargoBuild marks a Cargo target/: build output of one worktree.
+	SkipCargoBuild SkipReason = "cargo-build"
 )
 
 // IgnoredSkip is a single skipped entry plus the reason and, for size
@@ -283,6 +285,13 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 		for _, venv := range p.venvs {
 			res.Skipped = append(res.Skipped, IgnoredSkip{Path: venv, Reason: SkipVenv})
 		}
+		for _, dir := range p.cargo {
+			skip := IgnoredSkip{Path: dir, Reason: SkipCargoBuild}
+			if v := verdicts[dir]; v.reason == SkipMarked {
+				skip = v.skip(dir)
+			}
+			res.Skipped = append(res.Skipped, skip)
+		}
 		if opts.DryRun {
 			res.Copied = append(res.Copied, p.rel)
 			continue
@@ -314,6 +323,7 @@ type entryPlan struct {
 	node    *copyNode
 	isDir   bool
 	venvs   []string // virtual environments inside node, left out
+	cargo   []string // Cargo target/ folders inside node, left out
 	warning string
 }
 
@@ -331,6 +341,11 @@ func planIgnoredEntry(scan *treeScan, dstWorktree, rel string, maxBytes int64, d
 		return plan
 	}
 
+	// Told before the deps layer's answer, which knows the root's by name
+	// alone, and before anything of it is sized or read.
+	if isCargoBuild(fs, filepath.Join(scan.root, rel)) {
+		return skip(SkipCargoBuild, 0)
+	}
 	if depsManaged[filepath.ToSlash(rel)] {
 		return skip(SkipDepsManaged, 0)
 	}
@@ -363,9 +378,9 @@ func planIgnoredEntry(scan *treeScan, dstWorktree, rel string, maxBytes int64, d
 		}
 	}
 
-	seen := len(scan.venvs)
+	venvs, cargo := len(scan.venvs), len(scan.cargo)
 	plan.node = scan.read(rel, info)
-	plan.venvs = scan.venvs[seen:]
+	plan.venvs, plan.cargo = scan.venvs[venvs:], scan.cargo[cargo:]
 	return plan
 }
 
@@ -380,11 +395,15 @@ func entrySize(fs afero.Fs, path string, info os.FileInfo, limit int64) (int64, 
 	}
 	var total int64
 	errStop := fmt.Errorf("size limit exceeded")
-	err := afero.Walk(fs, path, func(_ string, fi os.FileInfo, err error) error {
+	err := afero.Walk(fs, path, func(p string, fi os.FileInfo, err error) error {
 		if err != nil {
 			// An unreadable child should not abort the whole measurement;
 			// it simply contributes nothing.
 			return nil
+		}
+		if fi.IsDir() && isCargoBuild(fs, p) {
+			// Not copied, so not counted.
+			return filepath.SkipDir
 		}
 		if fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 			return nil

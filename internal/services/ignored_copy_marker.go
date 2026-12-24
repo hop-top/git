@@ -89,6 +89,11 @@ func checkMarks(fs afero.Fs, g StatusRunner, worktreePath string, entries []stri
 		for _, p := range plans {
 			if p.node != nil {
 				paths = p.node.paths(paths)
+				// A target/ left out is asked about by its own name,
+				// nothing below it, so a marked one says so.
+				for _, dir := range p.cargo {
+					paths = append(paths, git.RulePath{Path: dir, IsDir: true})
+				}
 			} else {
 				paths = append(paths, git.RulePath{Path: p.rel, IsDir: p.isDir})
 			}

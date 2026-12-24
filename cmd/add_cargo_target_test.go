@@ -53,7 +53,15 @@ func TestCargoTargetLines(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, cargoTargetLines(tc.res))
+			assert.Equal(t, tc.want, cargoTargetLines("", tc.res))
 		})
 	}
+}
+
+// A project below the root is named by its folder.
+func TestCargoTargetLines_Nested(t *testing.T) {
+	assert.Equal(t, []string{"Cloned sdk/rs/target/ from /hub/main (copy-on-write)"},
+		cargoTargetLines("sdk/rs", services.CargoTargetResult{Source: "/hub/main"}))
+	assert.Equal(t, []string{"Did not clone rs/target/: a build is running there"},
+		cargoTargetLines("rs", services.CargoTargetResult{Skipped: "a build is running there"}))
 }

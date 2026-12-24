@@ -11,12 +11,19 @@ import (
 // place in it: in the clone it would still lead there, and a build would
 // write through it.
 type linkLeavesError struct {
-	link string // below the project folder
+	link string // below the project folder, then below the worktree root
 	to   string // where it leads
 }
 
 func (e *linkLeavesError) Error() string {
 	return "its target/ has a link that leads out of it: " + e.link + " -> " + e.to
+}
+
+// in names the link from the worktree root, project being the folder below
+// it that holds target/, and returns the refusal.
+func (e *linkLeavesError) in(project string) string {
+	e.link = filepath.Join(project, e.link)
+	return e.Error()
 }
 
 // outwardLink returns a *linkLeavesError for the first link in target that

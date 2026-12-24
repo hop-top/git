@@ -28,10 +28,11 @@ type treeScan struct {
 	venvs    []string       // virtual environments left out
 	sources  []ignoreSource // .gitignore files inside holding the marker
 	unread   []unreadSource // .gitignore files inside that could not be read
+	cargo    []string       // Cargo target/ folders left out
 }
 
-// read returns the node for rel, leaving out what excluder matches and
-// virtual environments. Symlinks are not followed.
+// read returns the node for rel, leaving out what excluder matches,
+// virtual environments and Cargo build output. Symlinks are not followed.
 func (s *treeScan) read(rel string, info os.FileInfo) *copyNode {
 	node := &copyNode{rel: rel, info: info}
 	if !info.IsDir() {
@@ -65,14 +66,18 @@ func (s *treeScan) read(rel string, info os.FileInfo) *copyNode {
 }
 
 // leftOut says whether child is left out of the copy whatever it holds, so
-// that a folder among these is never read. A virtual environment is noted, to
-// be reported.
+// that a folder among these is never read. A virtual environment and a Cargo
+// target/ are noted, to be reported.
 func (s *treeScan) leftOut(child, full string, info os.FileInfo) bool {
 	if s.excluder.Excluded(child) {
 		return true
 	}
 	if info.IsDir() && isVenv(s.fs, full) {
 		s.venvs = append(s.venvs, child)
+		return true
+	}
+	if info.IsDir() && isCargoBuild(s.fs, full) {
+		s.cargo = append(s.cargo, child)
 		return true
 	}
 	return false

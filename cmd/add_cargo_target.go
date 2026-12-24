@@ -20,19 +20,17 @@ import (
 )
 
 // cloneCargoTarget gives the new worktree a copy-on-write clone of another
-// worktree's Cargo target/ when hop.add.cloneCargoTarget is set. base is
+// worktree's Cargo target/, for each of its projects, when
+// hop.add.cloneCargoTarget is set. base is
 // the worktree the new one forks from. A failure only warns; an interrupt
 // ends add once the partial clone is removed.
 func cloneCargoTarget(g git.GitInterface, hub *hop.Hub, worktreePath, base, defaultBranch string, gc *config.GitConfig) {
 	if !gc.GetBoolOrDefault(config.KeyAddCloneCargoTarget) {
 		return
 	}
-	var (
-		res services.CargoTargetResult
-		err error
-	)
+	dirs := cargoProjects(worktreePath)
 	sig := services.Interruptible(func(ctx context.Context) {
-		res, err = services.CloneCargoTarget(ctx, services.CargoTargetRequest{
+		services.CloneCargoTargets(ctx, services.CargoTargetRequest{
 			Dest:          worktreePath,
 			Preferred:     base,
 			DefaultBranch: defaultBranch,
@@ -42,7 +40,7 @@ func cloneCargoTarget(g git.GitInterface, hub *hop.Hub, worktreePath, base, defa
 			Git:           g,
 			Clone:         reflink.File,
 			Getenv:        os.Getenv,
-		})
+		}, dirs, reportCargoTarget)
 	})
 	if sig != nil {
 		if s, ok := sig.(syscall.Signal); ok {
@@ -50,27 +48,22 @@ func cloneCargoTarget(g git.GitInterface, hub *hop.Hub, worktreePath, base, defa
 		}
 		os.Exit(1)
 	}
-	if err != nil {
-		output.Warn("could not clone target/: %v", err)
-		return
-	}
-	for _, line := range cargoTargetLines(res) {
-		output.Info("%s", line)
-	}
 }
 
-// cargoTargetLines is what add says about res.
-func cargoTargetLines(res services.CargoTargetResult) []string {
+// cargoTargetLines is what add says about res, the result for the project
+// in the folder dir, "" for the worktree root.
+func cargoTargetLines(dir string, res services.CargoTargetResult) []string {
+	name := cargoTargetName(dir)
 	switch {
 	case res.Source != "":
-		lines := []string{fmt.Sprintf("Cloned target/ from %s (copy-on-write)", res.Source)}
+		lines := []string{fmt.Sprintf("Cloned %s from %s (copy-on-write)", name, res.Source)}
 		if len(res.Rebuild) > 0 {
 			lines = append(lines, "Left out of it, to build again here, what recorded paths of that worktree: "+
 				unitPackages(res.Rebuild))
 		}
 		return lines
 	case res.Skipped != "":
-		return []string{"Did not clone target/: " + res.Skipped}
+		return []string{"Did not clone " + name + ": " + res.Skipped}
 	}
 	return nil
 }
@@ -108,9 +101,9 @@ func forkWorktrees(hub *hop.Hub) []string {
 	return forks
 }
 
-// previewCargoTarget is the dry-run line for cloneCargoTarget. source is
-// the worktree add forks from: without a Cargo.toml there, the project is
-// taken not to be one Cargo builds.
+// previewCargoTarget is the dry-run lines for cloneCargoTarget, one per
+// project. source is the worktree add forks from: what has no Cargo.toml
+// there is taken not to be something Cargo builds.
 func previewCargoTarget(fs afero.Fs, source string, gc *config.GitConfig) {
 	if source == "" || !gc.GetBoolOrDefault(config.KeyAddCloneCargoTarget) {
 		return
@@ -119,4 +112,5 @@ func previewCargoTarget(fs afero.Fs, source string, gc *config.GitConfig) {
 		output.Info("[dry-run] Would clone target/ from a worktree with the same Cargo.lock, when one qualifies (%s)",
 			config.KeyAddCloneCargoTarget)
 	}
+	previewCargoProjects(fs, source)
 }

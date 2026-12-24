@@ -179,6 +179,8 @@ func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath,
 		case services.SkipMarked, services.SkipUnverified:
 			// Unverified paths are also named by one warning above.
 			output.Debug("skipped %s (%s)", s.Path, skipDescription(s))
+		case services.SkipCargoBuild:
+			output.Debug("skipped %s (%s)", s.Path, skipDescription(s))
 		case services.SkipVenv:
 			output.Debug("skipped %s (%s)", s.Path, skipDescription(s))
 		case services.SkipExcludedDefault, services.SkipExcludedConfig:
@@ -210,6 +212,8 @@ func skipDescription(s services.IgnoredSkip) string {
 		return leftInFolder(s) + "ignore rule marked " + services.IgnoredCopyMarker + namedRules(s.Rules)
 	case services.SkipUnverified:
 		return leftInFolder(s) + "ignore rule could not be checked for " + services.IgnoredCopyMarker
+	case services.SkipCargoBuild:
+		return "Cargo build output"
 	case services.SkipVenv:
 		return "virtual environment, which holds absolute paths"
 	case services.SkipExcludedDefault:
