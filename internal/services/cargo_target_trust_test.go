@@ -76,13 +76,16 @@ func TestCargoTarget_ForkWorktreeIsNeverASource(t *testing.T) {
 }
 
 // failingGit fails one git command and runs the rest.
-type failingGit struct{ on string }
+type failingGit struct {
+	services.StatusRunner
+	on string
+}
 
 func (f failingGit) RunInDir(dir, cmd string, args ...string) (string, error) {
 	if args[0] == f.on {
 		return "", errors.New("git failed")
 	}
-	return gitpkg.New().RunInDir(dir, cmd, args...)
+	return f.StatusRunner.RunInDir(dir, cmd, args...)
 }
 
 // What git cannot answer is answered no.
@@ -93,7 +96,7 @@ func TestCargoTarget_GitFailureRefuses(t *testing.T) {
 			src := built(t, rustWorktree(t, h.dir, "src", "v1"), h.hourAgo)
 			dest := rustWorktree(t, h.dir, "feat", "v1")
 			req := h.request(dest, src, src)
-			req.Git = failingGit{command}
+			req.Git = failingGit{gitpkg.New(), command}
 
 			res := cloneTarget(t, req)
 
