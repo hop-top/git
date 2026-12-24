@@ -23,7 +23,7 @@ type DepsManager struct {
 	trash           *Trash
 	linkScope       []string // see SetLinkScope
 	linkScopeSet    bool
-	skipped         int // installs skipped for a missing Python, see EnsureDeps
+	skipped         int // Python installs skipped with a warning
 }
 
 // IssueType represents the type of dependency issue
@@ -217,6 +217,12 @@ func (m *DepsManager) ensurePMDeps(worktreePath, branch string, pm PackageManage
 		cmd := exec.Command("go", "mod", "download")
 		cmd.Dir = worktreePath
 		_ = cmd.Run() // best effort; module cache is regenerable
+		return nil
+	}
+
+	if pm.skipReason != "" {
+		m.skipped++
+		output.Warn("skipped %s dependencies: %s", pm.Name, pm.skipReason)
 		return nil
 	}
 
