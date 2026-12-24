@@ -379,7 +379,8 @@ now.
 The locks are operating-system file locks in `<hopspace>/deps/.locks/`. A
 run that is killed holds nothing; its install stays recorded as unfinished.
 A package manager that outlives a killed git-hop is not covered: stop it
-before running git-hop again.
+before running git-hop again. (`git hop add` of the same branch is refused while it runs, for
+npm and most others: see [Interrupted add](./error-recovery.md#interrupted-add).)
 
 On a filesystem without file locks, as some NFS, SMB and FUSE mounts are,
 dependency installs warn once and go on without these locks: do not run two

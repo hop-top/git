@@ -119,29 +119,59 @@ is done alone:
 
 - files a killed checkout did not write are checked out; a file that is there
   is never overwritten, and a warning names those that differ from the branch
+- tracked files deleted after the checkout stay deleted, and a warning names
+  them
 - ignored files that are missing are copied, each entry whole
 - an install that did not finish runs again
-- a `.env` with lines of your own is moved to the trash, with a warning,
-  before the environment set-up writes a new one
+- a `.env` with lines git-hop did not write, a changed `HOP_PORT_*` or
+  `HOP_VOLUME_*` value among them, is moved to the trash, with a warning,
+  before the environment set-up writes a new one. When it cannot be moved it
+  stays, and the environment is not set up
 - `post-worktree-add` runs again; `pre-worktree-add` does not
 - the base branch comes from this run's start-point, and `--task` from its
   flag, so repeat the flags. `--from` must name the commit the branch is at
 
-Until then `git hop doctor` reports the worktree and names the command;
-`--fix` leaves it to you. `git hop remove <branch>` drops it instead.
+The worktree must be on its branch: with another one checked out in it, add is
+refused until you switch back.
+
+Until then `git hop doctor` reports the worktree and names the command, and
+`git hop repair` leaves it out of `hop.json`: neither can finish it. `git hop
+remove <branch>` drops it instead.
+
+The mark that says a worktree is unfinished is kept in git's own directory for
+it, so it is gone once the worktree is removed, and a worktree you make there
+with `git worktree add` is not taken for one. During the checkout that is git's
+lock of the worktree, with a reason of its own; git before 2.33 cannot set it,
+and there a checkout that was killed has to be removed by hand (`git worktree
+remove -f -f <path>`).
 
 **Exit status:** 128 and the signal's number, 130 for Ctrl-C and 143 for
 `SIGTERM`. A few steps take a moment to remove their temporary files first; a
 second Ctrl-C ends those at once too.
 
-**While it still runs:** signalling git-hop alone (`kill <pid>`) leaves what it
-started, an install or a hook, running. Until that has ended, a second add of
-the branch is refused with `another 'git hop add' is still working on it`. On
-Windows only git-hop itself counts.
+**While its command still runs:** signalling git-hop alone (`kill <pid>`)
+leaves the command it was waiting for, git, an install or a hook, running.
+Until that one has ended, a second add of the branch is refused, and names it:
+
+```
+fatal: Failed to create worktree: another 'git hop add' is still working on it: /path/to/hops/feature-y
+hint: it was cut off, and its command 'npm' (process 4711) has not ended; wait for it, or end it with 'kill 4711'
+```
+
+A daemon or a server that command started does not count. Not covered are
+installs with pip and uv and `cargo fetch`, as for
+[dependency installs](./dependency-sharing.md) in general, and systems other
+than Linux and macOS: stop what is left there before you add again.
+
+Where the add cannot be locked (a filesystem without file locks, a state
+directory that cannot be written), it warns and goes on: do not add the same
+worktree twice at the same time.
 
 `git hop remove` can create the default branch's worktree again, when `current`
-pointed at the one removed. Interrupted there, the removal is complete and
-recorded; `git hop add <default-branch>` finishes the new worktree.
+pointed at the one removed. Interrupted there, the removal is complete,
+recorded and reported, and remove ends with the signal's status; `git hop add
+<default-branch>` finishes the new worktree. `--merged` then removes no more
+and reports the rest as left, with the reason `interrupted`.
 
 ### Config Mismatches
 
