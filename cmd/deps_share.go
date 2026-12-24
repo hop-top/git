@@ -40,13 +40,8 @@ func depsSharedScope(fs afero.Fs, hubPath, hopspacePath string, repo config.Repo
 		return scope
 	}
 
-	// Each hub once; whenGone is what clears the records of a gone one.
-	seen := []string{hubPath}
+	// whenGone is what clears the records of a gone hub.
 	addHub := func(path, whenGone string) {
-		if containsPath(seen, path) {
-			return
-		}
-		seen = append(seen, path)
 		if _, err := fs.Stat(path); errors.Is(err, os.ErrNotExist) {
 			scope.Unread = fmt.Sprintf("the hub %s, which may use it, is gone: run %s", path, whenGone)
 			return
@@ -64,25 +59,25 @@ func depsSharedScope(fs afero.Fs, hubPath, hopspacePath string, repo config.Repo
 		}
 	}
 
-	var records map[string]config.HopspaceBranch
-	switch hs, err := hop.LoadHopspace(fs, hopspacePath); {
-	case err == nil:
-		records = hs.Config.Branches
-	case !errors.Is(err, os.ErrNotExist):
+	ofRepo := func(r *state.RepositoryState, h *state.HubState) bool {
+		return r.Org == repo.Org && r.Repo == repo.Repo && h.Mode != state.HubModeLocal
+	}
+	hubs, records, err := hopspaceHubs(fs, st, hopspacePath, hubPath, ofRepo)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		scope.Unread = fmt.Sprintf("the hubs sharing this store cannot be listed (%v): repair %s",
-			err, filepath.Join(hopspacePath, "hop.json"))
+			err, hopspaceRecordsPath(hopspacePath))
+	}
+	for _, h := range hubs {
+		if h.recorded != nil {
+			addHub(h.path, "git hop prune")
+		} else {
+			// prune goes by state; doctor drops these.
+			addHub(h.path, "git hop doctor --fix")
+		}
 	}
 	for _, rec := range records {
 		if filepath.IsAbs(rec.Path) {
 			scope.Sharing = append(scope.Sharing, rec.Path)
-		}
-		switch {
-		case rec.Hub == "":
-		case hubInState(st, rec.Hub):
-			addHub(rec.Hub, "git hop prune")
-		default:
-			// prune goes by state; doctor drops these.
-			addHub(rec.Hub, "git hop doctor --fix")
 		}
 	}
 	for _, r := range st.Repositories {
@@ -91,11 +86,6 @@ func depsSharedScope(fs afero.Fs, hubPath, hopspacePath string, repo config.Repo
 		}
 		for _, wt := range r.Worktrees {
 			scope.Sharing = append(scope.Sharing, wt.Path)
-		}
-		for _, h := range r.Hubs {
-			if h != nil && h.Mode != state.HubModeLocal {
-				addHub(h.Path, "git hop prune")
-			}
 		}
 	}
 	return scope
