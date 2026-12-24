@@ -157,7 +157,7 @@ manager, only a lockfile at the worktree root is detected.
 to a directory inside the worktree. Set to anything else, the worktrees would
 share one environment, so git-hop warns and leaves uv to you. A custom
 package manager named `uv` replaces the built-in definition, and with it the
-handling of `UV_PROJECT_ENVIRONMENT`.
+handling of `UV_PROJECT_ENVIRONMENT` and of `UV_PYTHON`.
 
 The install command, overrides included, runs with the worktree's own
 environment activated, so `uv pip install` and `uv sync --active` stay in it.
@@ -167,7 +167,10 @@ send them to another environment or project: `VIRTUAL_ENV`, `CONDA_PREFIX`,
 `PYTHONHOME`, `PIP_TARGET`, `PIP_PREFIX`, `PIP_ROOT`, `PIP_USER`,
 `PIP_PYTHON`, `UV_PROJECT`, `UV_WORKING_DIR` (and `UV_WORKING_DIRECTORY`),
 `UV_NO_PROJECT`, `UV_SYSTEM_PYTHON`, `UV_PIP_SYSTEM_PYTHON` and
-`UV_BREAK_SYSTEM_PACKAGES`; nor `UV_PYTHON` when the command runs `pip`.
+`UV_BREAK_SYSTEM_PACKAGES`; nor a `UV_PROJECT_ENVIRONMENT` that is not a
+directory inside the worktree. `UV_PYTHON` picks the Python of the
+environment and is not passed on as is: see
+[Python installs and `UV_PYTHON`](package-manager-overrides.md#python-installs-and-uv_python).
 Settings in uv's configuration files are not overridden.
 
 A virtual environment git-hop did not create (no `.git-hop-local`, not
@@ -180,8 +183,9 @@ finishes, `doctor` warns that it did not, and the next install runs again.
 
 git-hop cannot tell that you have since finished or replaced that environment
 yourself. The next install still runs the exact install command there, and
-`uv sync --frozen` removes what you added, such as extras. To keep yours,
-delete `<hopspace>/deps/.installing/` first. Removing a worktree, or adding
+`uv sync --frozen` removes what you added, such as extras. With `UV_PYTHON`
+naming another version, the whole environment is replaced, one you re-made by
+hand included. To keep yours, delete `<hopspace>/deps/.installing/` first. Removing a worktree, or adding
 one at the same path, drops its records.
 
 Without `python3`/`python` or `uv` in `PATH`, git-hop warns and skips that
