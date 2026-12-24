@@ -136,9 +136,10 @@ func UnfinishedAddNotice(fs afero.Fs, hubPath, path, branch string) string {
 // worktree.
 var ErrAddRunning = errors.New("another 'git hop add' is still working on it")
 
-// addLockPath is the lock file of an add of the worktree at path, which holds
-// the path. It is held while the add runs. One that nobody holds is what an
-// add that died left; it stays for as long as there is something at the path.
+// addLockPath is the lock file of an add of the worktree at path. It is held
+// while the add runs, and says the path from when git is about to make the
+// worktree. One that does and that nobody holds is what an add that died left;
+// it stays for as long as there is something at the path.
 func addLockPath(path string) string {
 	sum := sha256.Sum256([]byte(state.ResolvePath(path)))
 	return filepath.Join(stateDir(), "adds", hex.EncodeToString(sum[:8])+".lock")
@@ -146,7 +147,7 @@ func addLockPath(path string) string {
 
 // AddRun is one add's claim on a worktree path.
 type AddRun struct {
-	// Died says that an earlier add of the path died.
+	// Died says that an earlier add of the path died, and something is there.
 	Died bool
 
 	fs         afero.Fs
@@ -161,8 +162,9 @@ func BeginAdd(fs afero.Fs, path string) (*AddRun, error) {
 		return &AddRun{}, nil
 	}
 	file := addLockPath(path)
-	run := &AddRun{Died: AddDied(fs, path), fs: fs, lock: filelock.New(file), file: file, path: path}
-	sweepAddLocks(fs, filepath.Dir(file))
+	there, _ := afero.Exists(fs, path)
+	run := &AddRun{Died: there && AddDied(fs, path), fs: fs, lock: filelock.New(file), file: file, path: path}
+	SweepAdds(fs, filelock.StaleTempAge)
 	ok, err := run.lock.TryAcquire()
 	if err != nil {
 		output.Warn("cannot lock %s (%v): do not add the same worktree twice at the same time", file, err)
@@ -171,11 +173,20 @@ func BeginAdd(fs afero.Fs, path string) (*AddRun, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrAddRunning, path)
 	}
-	run.note()
+	if !run.Died {
+		run.note("") // what is put at the path from now on is not an add's
+	}
 	return run, nil
 }
 
-func (r *AddRun) note() { _ = afero.WriteFile(r.fs, r.file, []byte(r.path), 0o644) }
+// Creating notes that git is about to make the worktree.
+func (r *AddRun) Creating() {
+	if r.lock != nil {
+		r.note(r.path)
+	}
+}
+
+func (r *AddRun) note(path string) { _ = afero.WriteFile(r.fs, r.file, []byte(path), 0o644) }
 
 // End drops the claim. An add that did not finish what one that died left
 // leaves the lock file that says so. Calling it again does nothing.
@@ -186,7 +197,7 @@ func (r *AddRun) End(finished bool) {
 	_ = r.lock.Release()
 	r.lock = nil
 	if there, _ := afero.Exists(r.fs, r.path); there && r.Died && !finished {
-		r.note()
+		r.note(r.path)
 	}
 }
 
@@ -197,22 +208,40 @@ func AddRunning(path string) bool {
 	return err == nil && held
 }
 
-// AddDied reports whether an add of the worktree at path died. It only reads.
+// AddDied reports whether an add died that had git make the worktree at path.
+// It only reads.
 func AddDied(fs afero.Fs, path string) bool {
 	file := addLockPath(path)
-	left, err := afero.Exists(fs, file)
-	if err != nil || !left {
+	says, err := afero.ReadFile(fs, file)
+	if err != nil || len(says) == 0 {
 		return false
 	}
 	held, err := filelock.Probe(file)
 	return err == nil && !held
 }
 
-// sweepAddLocks removes the lock files that adds which died left in dir an
-// hour ago or more, unless there still is something at the path.
-func sweepAddLocks(fs afero.Fs, dir string) {
+// ForgetAdd drops what an add that died left to say so, once the worktree at
+// path is removed.
+func ForgetAdd(fs afero.Fs, path string) {
+	if AddDied(fs, path) {
+		dropAddLock(addLockPath(path))
+	}
+}
+
+// dropAddLock removes a lock file, unless an add holds it.
+func dropAddLock(file string) {
+	lock := filelock.New(file)
+	if ok, err := lock.TryAcquire(); ok && err == nil {
+		_ = lock.Release()
+	}
+}
+
+// SweepAdds removes the lock files that adds which died left at least age ago,
+// unless there still is something at the path.
+func SweepAdds(fs afero.Fs, age time.Duration) {
+	dir := filepath.Dir(addLockPath(""))
 	isLock := func(name string) bool { return strings.HasSuffix(name, ".lock") }
-	stale, _ := filelock.StaleFiles(fs, dir, isLock, time.Now().Add(-filelock.StaleTempAge))
+	stale, _ := filelock.StaleFiles(fs, dir, isLock, time.Now().Add(-age))
 	for _, file := range stale {
 		path, err := afero.ReadFile(fs, file)
 		if err != nil {
@@ -221,9 +250,6 @@ func sweepAddLocks(fs afero.Fs, dir string) {
 		if there, err := afero.Exists(fs, string(path)); err != nil || there && len(path) > 0 {
 			continue
 		}
-		lock := filelock.New(file)
-		if ok, err := lock.TryAcquire(); ok && err == nil {
-			_ = lock.Release()
-		}
+		dropAddLock(file)
 	}
 }

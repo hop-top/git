@@ -187,7 +187,7 @@ func finishCheckout(fs afero.Fs, g git.GitInterface, path string) error {
 		return err
 	}
 	if indexed {
-		err = addToIndex(fs, g, gitDir, path)
+		err = addToIndex(g, path)
 	} else if err = fs.Remove(filepath.Join(gitDir, "index.lock")); err == nil || errors.Is(err, os.ErrNotExist) {
 		_, err = g.RunInDir(path, "git", "reset", "--quiet")
 	}
@@ -214,14 +214,12 @@ func finishCheckout(fs afero.Fs, g git.GitInterface, path string) error {
 // lacks, but for those in the way of a file staged. A complete index is left
 // alone: what it lacks was staged as deleted. git writes ORIG_HEAD once the
 // index is complete. What stays out is named.
-func addToIndex(fs afero.Fs, g git.GitInterface, gitDir, path string) error {
+func addToIndex(g git.GitInterface, path string) error {
 	lacks, err := listFiles(g, path, "diff", "--cached", "--no-renames", "--name-only", "--diff-filter=D")
 	if err != nil || len(lacks) == 0 {
 		return err
 	}
-	if complete, err := afero.Exists(fs, filepath.Join(gitDir, "ORIG_HEAD")); err != nil {
-		return err
-	} else if complete {
+	if _, err := g.RunInDir(path, "git", "rev-parse", "--verify", "--quiet", "ORIG_HEAD"); err == nil {
 		output.Warn("staged as deleted, and left so: %s", someFiles(lacks))
 		return nil
 	}

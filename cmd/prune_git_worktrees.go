@@ -68,6 +68,9 @@ func pruneGitWorktrees(fs afero.Fs, g git.GitInterface, st *state.State, dryRun 
 			output.Warn("Failed to prune git worktrees in %s: %v", h.path, err)
 		}
 	}
+	if !dryRun {
+		hop.SweepAdds(fs, 0)
+	}
 	return pruned
 }
 

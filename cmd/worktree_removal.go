@@ -44,6 +44,7 @@ func removeWorktreeFiles(fs afero.Fs, g git.GitInterface, basePath, path string)
 	err := hop.NewCleanupManager(fs, g).RemoveEmptyDirectory(path)
 	switch {
 	case err == nil:
+		hop.ForgetAdd(fs, path)
 		return nil
 	case registered:
 		return fmt.Errorf("git removed the worktree at '%s', but something is left there, so it stays: %v", path, err)
