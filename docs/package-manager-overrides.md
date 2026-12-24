@@ -195,7 +195,9 @@ Add a custom package manager globally and override per repo:
 
 ### Use Case 5: Python Virtual Environments
 
-Different Python projects might need different flags:
+Different Python projects might need different flags. The command runs with
+the worktree's own virtual environment (`depsDir`) activated, so `pip` is
+that environment's:
 
 **Global**:
 ```json
@@ -255,6 +257,7 @@ Git Hop includes these built-in package managers:
 | yarn | yarn.lock | yarn.lock | node_modules | `yarn install --frozen-lockfile` |
 | go | go.mod | go.sum | vendor | `go mod download && go mod vendor` |
 | pip | requirements.txt | requirements.txt | venv | `pip install -r requirements.txt` |
+| uv | uv.lock | uv.lock | .venv | `uv sync --frozen` |
 | cargo | Cargo.toml | Cargo.lock | target | `cargo fetch` |
 | composer | composer.json | composer.lock | vendor | `composer install --no-dev` |
 | bundler | Gemfile | Gemfile.lock | vendor/bundle | `bundle install --deployment` |
