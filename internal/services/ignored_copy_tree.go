@@ -4,9 +4,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/afero"
+	"hop.top/git/internal/git"
 )
 
 // copyNode is one file, symlink or folder to copy. A folder is read once,
@@ -23,8 +25,9 @@ type treeScan struct {
 	fs       afero.Fs
 	root     string // source worktree
 	excluder *IgnoredCopyExcluder
-	venvs    []string // virtual environments left out
-	marker   bool     // a .gitignore inside may hold IgnoredCopyMarker
+	venvs    []string       // virtual environments left out
+	sources  []ignoreSource // .gitignore files inside holding the marker
+	unread   []unreadSource // .gitignore files inside that could not be read
 }
 
 // read returns the node for rel, leaving out what excluder matches and
@@ -44,18 +47,16 @@ func (s *treeScan) read(rel string, info os.FileInfo) *copyNode {
 		full := filepath.Join(s.root, child)
 		// git reads it whether or not it is copied, and on a disk that
 		// ignores case however it is spelled.
-		if strings.EqualFold(e.Name(), ".gitignore") && mayHoldMarker(s.fs, full) {
-			s.marker = true
-		}
-		if s.excluder.Excluded(child) {
-			continue
+		if strings.EqualFold(e.Name(), ".gitignore") {
+			source, marked, err := readGitignore(s.fs, full, rel, path.Join(rel, ".gitignore"))
+			if err != nil {
+				s.unread = append(s.unread, unreadSource{dir: rel, err: err})
+			} else if marked {
+				s.sources = append(s.sources, source)
+			}
 		}
 		info, err := lstat(s.fs, full)
-		if err != nil {
-			continue
-		}
-		if info.IsDir() && isVenv(s.fs, full) {
-			s.venvs = append(s.venvs, child)
+		if err != nil || s.leftOut(child, full, info) {
 			continue
 		}
 		node.children = append(node.children, s.read(child, info))
@@ -63,9 +64,23 @@ func (s *treeScan) read(rel string, info os.FileInfo) *copyNode {
 	return node
 }
 
+// leftOut says whether child is left out of the copy whatever it holds, so
+// that a folder among these is never read. A virtual environment is noted, to
+// be reported.
+func (s *treeScan) leftOut(child, full string, info os.FileInfo) bool {
+	if s.excluder.Excluded(child) {
+		return true
+	}
+	if info.IsDir() && isVenv(s.fs, full) {
+		s.venvs = append(s.venvs, child)
+		return true
+	}
+	return false
+}
+
 // paths appends the node's path and every path below it.
-func (n *copyNode) paths(to []string) []string {
-	to = append(to, n.rel)
+func (n *copyNode) paths(to []git.RulePath) []git.RulePath {
+	to = append(to, git.RulePath{Path: n.rel, IsDir: n.info.IsDir()})
 	for _, c := range n.children {
 		to = c.paths(to)
 	}
@@ -77,9 +92,9 @@ func (n *copyNode) paths(to []string) []string {
 // out whole, and one for each folder with files left out of it. A folder left
 // with nothing to copy because of them is not created; an empty folder in it,
 // or one that could not be listed, is something to copy.
-func (n *copyNode) prune(verdicts map[string]SkipReason) (*copyNode, []IgnoredSkip) {
-	if reason := verdicts[n.rel]; reason != "" {
-		return nil, []IgnoredSkip{{Path: n.rel, Reason: reason}}
+func (n *copyNode) prune(verdicts map[string]verdict) (*copyNode, []IgnoredSkip) {
+	if v := verdicts[n.rel]; v.reason != "" {
+		return nil, []IgnoredSkip{v.skip(n.rel)}
 	}
 	if !n.info.IsDir() {
 		return n, nil
@@ -87,37 +102,56 @@ func (n *copyNode) prune(verdicts map[string]SkipReason) (*copyNode, []IgnoredSk
 
 	kept := &copyNode{rel: n.rel, info: n.info, readErr: n.readErr}
 	var folders []IgnoredSkip
-	files := map[SkipReason]int{}
+	files := map[SkipReason]*IgnoredSkip{}
 	for _, c := range n.children {
 		k, skips := c.prune(verdicts)
 		if k != nil {
 			kept.children = append(kept.children, k)
 		}
 		if k == nil && !c.info.IsDir() {
-			files[skips[0].Reason]++
+			reason := skips[0].Reason
+			if files[reason] == nil {
+				files[reason] = &IgnoredSkip{Path: n.rel, Reason: reason}
+			}
+			files[reason].Files++
+			files[reason].Rules = addRules(files[reason].Rules, skips[0].Rules)
 			continue
 		}
 		folders = append(folders, skips...)
 	}
-
-	if len(kept.children) == 0 && len(folders)+len(files) > 0 {
-		reason := SkipMarked
-		for _, s := range folders {
-			if s.Reason == SkipUnverified {
-				reason = SkipUnverified
-			}
-		}
-		if files[SkipUnverified] > 0 {
-			reason = SkipUnverified
-		}
-		return nil, []IgnoredSkip{{Path: n.rel, Reason: reason}}
-	}
 	for _, reason := range []SkipReason{SkipMarked, SkipUnverified} {
-		if files[reason] > 0 {
-			folders = append(folders, IgnoredSkip{Path: n.rel, Reason: reason, Files: files[reason]})
+		if s := files[reason]; s != nil {
+			folders = append(folders, *s)
 		}
+	}
+	if len(kept.children) == 0 && len(folders) > 0 {
+		return nil, []IgnoredSkip{wholeFolder(n.rel, folders)}
 	}
 	return kept, folders
+}
+
+// wholeFolder is the one line for a folder left out because of everything in
+// it, which parts lists.
+func wholeFolder(rel string, parts []IgnoredSkip) IgnoredSkip {
+	whole := IgnoredSkip{Path: rel, Reason: SkipMarked}
+	for _, s := range parts {
+		if s.Reason == SkipUnverified {
+			whole.Reason = SkipUnverified
+		}
+		whole.Rules = addRules(whole.Rules, s.Rules)
+	}
+	slices.Sort(whole.Rules)
+	return whole
+}
+
+// addRules appends the rules of more that are not in rules yet.
+func addRules(rules, more []string) []string {
+	for _, r := range more {
+		if !slices.Contains(rules, r) {
+			rules = append(rules, r)
+		}
+	}
+	return rules
 }
 
 // copy writes n from the worktree at src to the one at dst, preserving

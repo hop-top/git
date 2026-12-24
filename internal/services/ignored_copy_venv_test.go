@@ -3,7 +3,7 @@ package services
 import (
 	"os"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -29,7 +29,7 @@ func TestCopyIgnored_SkipsVirtualEnvironments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(preview.Skipped, want) {
+	if !reflect.DeepEqual(preview.Skipped, want) {
 		t.Errorf("dry run skipped = %+v", preview.Skipped)
 	}
 
@@ -46,7 +46,7 @@ func TestCopyIgnored_SkipsVirtualEnvironments(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dst, "tools", "keep")); err != nil {
 		t.Errorf("tools/keep not copied: %v", err)
 	}
-	if !slices.Equal(res.Skipped, want) {
+	if !reflect.DeepEqual(res.Skipped, want) {
 		t.Errorf("skipped = %+v", res.Skipped)
 	}
 }

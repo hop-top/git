@@ -76,7 +76,7 @@ func TestAddCopyIgnored_DefaultExcludesToolState(t *testing.T) {
 		"skip .tlc (built-in default exclusion",
 		"skip .hop (built-in default exclusion",
 		"skip scratch (hop.add.copyIgnoredExclude)",
-		"skip marked (ignore rule marked #-hop-#)",
+		"skip marked (ignore rule marked #-hop-#: .gitignore:7)",
 	} {
 		if !strings.Contains(dry, want) {
 			t.Errorf("dry-run missing %q:\n%s", want, dry)

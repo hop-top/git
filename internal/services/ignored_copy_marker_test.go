@@ -10,17 +10,17 @@ import (
 
 // markerFixture builds a source worktree whose .gitignore is the given
 // text, plus the ignored entries named in files, and wires a fake git that
-// attributes each entry to the .gitignore line holding its pattern.
-func markerFixture(t *testing.T, gitignore string, files map[string]string, rules map[string]fakeIgnoreRule) (afero.Fs, string, string, *fakeIgnoredGit) {
+// lists entries as ignored.
+func markerFixture(t *testing.T, gitignore string, files map[string]string, entries ...string) (afero.Fs, string, string, *fakeIgnoredGit) {
 	t.Helper()
 	files[".gitignore"] = gitignore
 	fs, src, dst := newCopyFixture(t, files)
 
 	var status []string
-	for p := range rules {
+	for _, p := range entries {
 		status = append(status, "!! "+p)
 	}
-	g := &fakeIgnoredGit{out: strings.Join(status, "\n"), rules: rules}
+	g := &fakeIgnoredGit{out: strings.Join(status, "\n")}
 	return fs, src, dst, g
 }
 
@@ -41,11 +41,7 @@ func TestCopyIgnored_MarkedPatternSkipsItsEntries(t *testing.T) {
 		".scratch/db.sqlite": "x",
 		".env":               "SECRET=1\n",
 		"dist/app.js":        "js",
-	}, map[string]fakeIgnoreRule{
-		".scratch": {source: ".gitignore", line: 3, pattern: ".scratch/"},
-		".env":     {source: ".gitignore", line: 4, pattern: ".env"},
-		"dist":     {source: ".gitignore", line: 7, pattern: "dist/"},
-	})
+	}, ".scratch", ".env", "dist")
 
 	res, err := CopyIgnored(fs, g, src, dst, IgnoredCopyOptions{})
 	if err != nil {
@@ -93,11 +89,7 @@ func TestCopyIgnored_MarkerMustBeDirectlyAbovePattern(t *testing.T) {
 		".env":       "SECRET=1\n",
 		".tool/cfg":  "c",
 		"other/file": "o",
-	}, map[string]fakeIgnoreRule{
-		".env":  {source: ".gitignore", line: 3, pattern: ".env"},
-		".tool": {source: ".gitignore", line: 6, pattern: ".tool/"},
-		"other": {source: ".gitignore", line: 5, pattern: "other"},
-	})
+	}, ".env", ".tool", "other")
 
 	if _, err := CopyIgnored(fs, g, src, dst, IgnoredCopyOptions{}); err != nil {
 		t.Fatalf("CopyIgnored: %v", err)
@@ -127,13 +119,7 @@ func TestCopyIgnored_MarkerHonouredInNestedAndAbsoluteSources(t *testing.T) {
 	if err := afero.WriteFile(fs, global, []byte("# editor state\n"+IgnoredCopyMarker+"\n.editor/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	g := &fakeIgnoredGit{
-		out: "!! sub/scratch/\n!! .editor/\n",
-		rules: map[string]fakeIgnoreRule{
-			"sub/scratch": {source: "sub/.gitignore", line: 2, pattern: "scratch/"},
-			".editor":     {source: global, line: 3, pattern: ".editor/"},
-		},
-	}
+	g := &fakeIgnoredGit{out: "!! sub/scratch/\n!! .editor/\n", ignoreFiles: []string{global}}
 
 	res, err := CopyIgnored(fs, g, src, dst, IgnoredCopyOptions{})
 	if err != nil {
@@ -151,7 +137,7 @@ func TestCopyIgnored_MarkerHonouredInNestedAndAbsoluteSources(t *testing.T) {
 // copied as before.
 func TestCopyIgnored_UnattributedEntryStillCopied(t *testing.T) {
 	fs, src, dst := newCopyFixture(t, map[string]string{"cache/a.log": "l"})
-	g := &fakeIgnoredGit{out: "!! cache/\n", rules: map[string]fakeIgnoreRule{}}
+	g := &fakeIgnoredGit{out: "!! cache/\n"}
 
 	if _, err := CopyIgnored(fs, g, src, dst, IgnoredCopyOptions{}); err != nil {
 		t.Fatalf("CopyIgnored: %v", err)

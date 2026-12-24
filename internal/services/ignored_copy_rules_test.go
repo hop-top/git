@@ -1,16 +1,20 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/afero"
 	"hop.top/git/internal/git"
@@ -153,13 +157,14 @@ func TestCopyIgnored_MarkedIsNeverCopied(t *testing.T) {
 			marked: []string{"config(1)", "config/d(1)", "config/e"},
 		},
 		{
-			name: "own pattern over part of a folder",
+			// The catch-all below does not take the key out of the marker.
+			name: "own marked pattern before a catch-all",
 			files: map[string]string{
 				"c/.gitignore": m + "\n*.key\n\n*\n",
 				"c/a.key":      "SECRET",
 			},
-			marked: nil,
-			copied: []string{"c/", "c/.gitignore", "c/a.key"},
+			copied: []string{"c/", "c/.gitignore"},
+			marked: []string{"c(1)"},
 		},
 		{
 			name: "own marked pattern after a catch-all",
@@ -214,15 +219,125 @@ func TestCopyIgnored_MarkedIsNeverCopied(t *testing.T) {
 			copied: []string{"c/", "c/.gitignore", "c/f"},
 		},
 		{
-			// Guard: held before the fix. git reads nothing in a folder a rule ignores: that rule
-			// decides everything in it.
-			name: "unmarked folder rule decides what is inside",
+			name: "marked pattern inside an ignored folder",
 			files: map[string]string{
-				".gitignore":   "c/\n" + m + "\n.env\n",
-				"c/.env":       "x",
-				"c/.gitignore": m + "\n*\n",
+				".gitignore":    "config/\n" + m + "\n.env\n",
+				"config/.env":   "SECRET",
+				"config/d/.env": "SECRET",
+				"config/keep":   "k",
 			},
-			copied: []string{"c/", "c/.env", "c/.gitignore"},
+			copied: []string{"config/", "config/keep"},
+			marked: []string{"config(1)", "config/d"},
+		},
+		{
+			name: "marked folder pattern inside an ignored folder",
+			files: map[string]string{
+				".gitignore":         "config/\n" + m + "\nsecrets/\n",
+				"config/secrets/key": "SECRET",
+				"config/a/secrets":   "a file, not a folder",
+			},
+			copied: []string{"config/", "config/a/", "config/a/secrets"},
+			marked: []string{"config/secrets"},
+		},
+		{
+			name: "anchored and ** patterns in a nested file",
+			files: map[string]string{
+				".gitignore":         "sub/\n",
+				"sub/.gitignore":     m + "\n/top\n" + m + "\ndeep/**/key\n",
+				"sub/top":            "SECRET",
+				"sub/x/top":          "t",
+				"sub/deep/a/b/key":   "SECRET",
+				"sub/deep/a/b/other": "o",
+			},
+			copied: []string{"sub/", "sub/.gitignore", "sub/deep/", "sub/deep/a/", "sub/deep/a/b/", "sub/deep/a/b/other", "sub/x/", "sub/x/top"},
+			marked: []string{"sub(1)", "sub/deep/a/b(1)"},
+		},
+		{
+			name: "nested repository inside an ignored folder",
+			files: map[string]string{
+				".gitignore":    "vendor/\n" + m + "\n.env\n",
+				"vendor/r/.env": "SECRET",
+				"vendor/r/a":    "a",
+			},
+			copied: []string{"vendor/", "vendor/r/", "vendor/r/a"},
+			marked: []string{"vendor/r(1)"},
+		},
+		{
+			name: "negation below in the same file",
+			files: map[string]string{
+				".gitignore":          "config/\n" + m + "\n.env*\n!.env.example\n",
+				"config/.env":         "SECRET",
+				"config/.env.example": "e",
+			},
+			copied: []string{"config/", "config/.env.example"},
+			marked: []string{"config(1)"},
+		},
+		{
+			// git reads nothing in an ignored folder, so what is in there
+			// takes nothing back.
+			name: "negation in another file",
+			files: map[string]string{
+				".gitignore":        "config/\n" + m + "\n.env\n",
+				"config/.gitignore": "!.env\n",
+				"config/.env":       "SECRET",
+			},
+			copied: []string{"config/", "config/.gitignore"},
+			marked: []string{"config(1)"},
+		},
+		{
+			name: "negation in a deeper file with markers of its own",
+			files: map[string]string{
+				".gitignore":        "config/\n" + m + "\n.env\n",
+				"config/.gitignore": m + "\n*.key\n!.env\n",
+				"config/.env":       "SECRET",
+				"config/a.key":      "SECRET",
+			},
+			copied: []string{"config/", "config/.gitignore"},
+			marked: []string{"config(2)"},
+		},
+		{
+			name: "negation in info/exclude below its marked pattern",
+			files: map[string]string{
+				".gitignore":          "config/\n",
+				".git/info/exclude":   m + "\n.env*\n!.env.example\n",
+				"config/.env":         "SECRET",
+				"config/.env.example": "e",
+			},
+			copied: []string{"config/", "config/.env.example"},
+			marked: []string{"config(1)"},
+		},
+		{
+			// Each file's marks stand on their own: the exception in one
+			// takes nothing from the other.
+			name: "one file's exception against another's mark",
+			files: map[string]string{
+				".gitignore":        "config/\n" + m + "\n*.pem\n!open.pem\n",
+				".git/info/exclude": m + "\nopen.*\n",
+				"config/open.pem":   "SECRET",
+				"config/keep":       "k",
+			},
+			copied: []string{"config/", "config/keep"},
+			marked: []string{"config(1)"},
+		},
+		{
+			name: "negation above the marked pattern",
+			files: map[string]string{
+				".gitignore":  "config/\n!.env\n" + m + "\n.env\n",
+				"config/.env": "SECRET",
+			},
+			marked: []string{"config"},
+		},
+		{
+			name: "escaped and trailing-space patterns, byte order mark",
+			files: map[string]string{
+				".gitignore": "\ufeff" + m + "\n\\#a\n" + m + "\nb\\ \n" + m + "\nc   \n\nd/\n",
+				"d/#a":       "SECRET",
+				"d/b ":       "SECRET",
+				"d/c":        "SECRET",
+				"d/b":        "b",
+			},
+			copied: []string{"d/", "d/b"},
+			marked: []string{"d(3)"},
 		},
 		{
 			// A negation ignores nothing, whatever is written above it.
@@ -269,6 +384,23 @@ func TestCopyIgnored_MarkedIsNeverCopied(t *testing.T) {
 			}
 			if got := lines(res, SkipMarked); !reflect.DeepEqual(got, c.marked) {
 				t.Errorf("marked skips = %q, want %q", got, c.marked)
+			}
+		})
+	}
+}
+
+// The user's core.ignoreCase decides how marked patterns match, as it does
+// for the rest of git.
+func TestCopyIgnored_MarkedPatternHonoursIgnoreCase(t *testing.T) {
+	for value, marked := range map[string][]string{"true": {"d"}, "false": nil} {
+		t.Run(value, func(t *testing.T) {
+			src, dst := ignoredRepo(t, map[string]string{".gitignore": "d/\n" + m + "\nSECRET\n", "d/secret": "s"})
+			if _, err := git.New().RunInDir(src, "git", "config", "core.ignoreCase", value); err != nil {
+				t.Fatal(err)
+			}
+			res := copyIgnored(t, git.New(), src, dst, IgnoredCopyOptions{})
+			if got := lines(res, SkipMarked); !reflect.DeepEqual(got, marked) {
+				t.Errorf("marked skips = %q, want %q (warnings %v)", got, marked, res.Warnings)
 			}
 		})
 	}
@@ -331,11 +463,10 @@ func TestCopyIgnored_EitherUnicodeForm(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fs, src, dst := newCopyFixture(t, map[string]string{
-				".gitignore": m + "\nx\n", "c/" + c.onDisk: "SECRET", "c/keep": "k",
+				".gitignore": m + "\n" + c.inRule + "\n", "c/" + c.onDisk: "SECRET", "c/keep": "k",
 			})
 			g := &fakeIgnoredGit{
 				out: "!! c/\n", composes: c.composes,
-				rules: map[string]fakeIgnoreRule{"c/" + c.inRule: {source: ".gitignore", line: 2, pattern: "x"}},
 			}
 			if _, err := CopyIgnored(fs, g, src, dst, IgnoredCopyOptions{}); err != nil {
 				t.Fatal(err)
@@ -473,10 +604,10 @@ func TestCopyIgnored_NamesGitWouldQuote(t *testing.T) {
 	}
 }
 
-// brokenIgnore is real git whose rule lookup fails.
+// brokenIgnore is real git whose rule matching fails.
 type brokenIgnore struct{ *git.Git }
 
-func (brokenIgnore) CheckIgnore(string, []string) ([]git.IgnoreMatch, error) {
+func (brokenIgnore) MatchRules(context.Context, string, [][]git.RuleFile, []git.RulePath) ([]git.RuleMatch, error) {
 	return nil, errors.New("git check-ignore: exit status 128: fatal: boom")
 }
 
@@ -536,23 +667,27 @@ func TestCopyIgnored_AsksOnlyWhenAMarkerExists(t *testing.T) {
 	}
 }
 
-// A rule whose file cannot be read cannot be checked either.
-func TestCopyIgnored_UnreadableRuleSourceIsNotCopied(t *testing.T) {
-	afs, src, dst := newCopyFixture(t, map[string]string{
-		".gitignore": m + "\nzz\n", "a": "a", "b": "b",
-	})
-	g := &fakeIgnoredGit{
-		out:   "!! a\n!! b\n",
-		rules: map[string]fakeIgnoreRule{"a": {source: "gone", line: 1, pattern: "a"}},
+// unreadableSource names a folder where an ignore file should be.
+type unreadableSource struct {
+	*git.Git
+	path string
+}
+
+func (u unreadableSource) IgnoreFiles(context.Context, string) ([]string, error) {
+	return []string{u.path}, nil
+}
+
+// An ignore file that cannot be read might hold a marker.
+func TestCopyIgnored_UnreadableIgnoreFileIsNotCopied(t *testing.T) {
+	src, dst := ignoredRepo(t, map[string]string{".gitignore": "a\nb\n", "a": "a", "b": "b"})
+	res := copyIgnored(t, unreadableSource{git.New(), src}, src, dst, IgnoredCopyOptions{})
+	if got := tree(t, dst); got != nil {
+		t.Errorf("copied %q, want nothing", got)
 	}
-	res, err := CopyIgnored(afs, g, src, dst, IgnoredCopyOptions{})
-	if err != nil {
-		t.Fatal(err)
+	if got, want := lines(res, SkipUnverified), []string{"a", "b"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("unverified = %q, want %q", got, want)
 	}
-	if !reflect.DeepEqual(res.Copied, []string{"b"}) || !reflect.DeepEqual(lines(res, SkipUnverified), []string{"a"}) {
-		t.Errorf("copied %q, unverified %q", res.Copied, lines(res, SkipUnverified))
-	}
-	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "could not read gone") {
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "could not read "+src) {
 		t.Errorf("warnings = %v", res.Warnings)
 	}
 }
@@ -563,5 +698,203 @@ func TestCopyIgnored_MarkedOutranksSize(t *testing.T) {
 	res := copyIgnored(t, git.New(), src, dst, IgnoredCopyOptions{MaxBytes: 5})
 	if got, want := lines(res, SkipMarked), []string{"big"}; !reflect.DeepEqual(got, want) || len(res.Skipped) != 1 {
 		t.Errorf("skipped = %+v, want one marked skip", res.Skipped)
+	}
+}
+
+// Each skip names the marked patterns behind it, by the file and line they
+// have there.
+func TestCopyIgnored_SkipsNameTheRule(t *testing.T) {
+	src, dst := ignoredRepo(t, map[string]string{
+		".gitignore":   "config/\n# a note\n" + m + "\n.env\nplain\nlocal\n",
+		"config/.env":  "S",
+		"config/keep":  "k",
+		"both/.env":    "S",
+		"both/key":     "S",
+		"c/.gitignore": "\n\n" + m + "\n*\n",
+		"c/f":          "x",
+		"local":        "x",
+	})
+	writeFiles(t, src, map[string]string{".git/info/exclude": m + "\nkey\n"})
+	res := copyIgnored(t, git.New(), src, dst, IgnoredCopyOptions{})
+	got := map[string][]string{}
+	for _, s := range res.Skipped {
+		for _, r := range s.Rules {
+			got[s.Path] = append(got[s.Path], strings.TrimPrefix(r, filepath.ToSlash(src)+"/"))
+		}
+	}
+	for _, rules := range got {
+		sort.Strings(rules)
+	}
+	want := map[string][]string{
+		"config": {".gitignore:4"},
+		"both":   {".git/info/exclude:2", ".gitignore:4"},
+		"c":      {"c/.gitignore:4"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("rules = %q, want %q", got, want)
+	}
+}
+
+// git takes no ignore rules from a folder called .gitignore.
+func TestCopyIgnored_FolderNamedGitignore(t *testing.T) {
+	src, dst := ignoredRepo(t, map[string]string{
+		".gitignore":          "d/\nok\n\n" + m + "\n.env\n",
+		"d/.gitignore/inside": "x",
+		"d/f":                 "x",
+		"ok":                  "x",
+	})
+	res := copyIgnored(t, git.New(), src, dst, IgnoredCopyOptions{})
+	want := []string{"d/", "d/.gitignore/", "d/.gitignore/inside", "d/f", "ok"}
+	if got := tree(t, dst); !reflect.DeepEqual(got, want) || len(res.Warnings) != 0 {
+		t.Errorf("copied %q, want %q (warnings %v)", got, want, res.Warnings)
+	}
+}
+
+// An ignore file that cannot be read costs the folder it governs only,
+// marker or none.
+func TestCopyIgnored_UnreadableGitignoreCostsItsFolder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a symlink loop and a file its owner cannot read")
+	}
+	for name, spoil := range map[string]func(file string) error{
+		"symlink loop": func(file string) error { return os.Symlink(".gitignore", file) },
+		"unreadable": func(file string) error {
+			return os.WriteFile(file, []byte("*\n"), 0)
+		},
+	} {
+		for _, marker := range []string{"", m + "\n"} {
+			t.Run(fmt.Sprintf("%s marker=%t", name, marker != ""), func(t *testing.T) {
+				src, dst := ignoredRepo(t, map[string]string{
+					".gitignore": "u/\nok/\n\n" + marker + ".env\n", "u/f": "x", "ok/f": "x",
+				})
+				if err := spoil(filepath.Join(src, "u", ".gitignore")); err != nil {
+					t.Fatal(err)
+				}
+				res := copyIgnored(t, git.New(), src, dst, IgnoredCopyOptions{})
+				if got, want := tree(t, dst), []string{"ok/", "ok/f"}; !reflect.DeepEqual(got, want) {
+					t.Errorf("copied %q, want %q", got, want)
+				}
+				if got, want := lines(res, SkipUnverified), []string{"u"}; !reflect.DeepEqual(got, want) {
+					t.Errorf("unverified = %q, want %q (warnings %v)", got, want, res.Warnings)
+				}
+			})
+		}
+	}
+}
+
+// A path the temporary folder has no room for costs only itself.
+func TestCopyIgnored_PathTooLongForTemporaryFolder(t *testing.T) {
+	limit := map[string]int{"darwin": 1024, "linux": 4096}[runtime.GOOS]
+	if limit == 0 {
+		t.Skip("path limit not known")
+	}
+	long := strings.Repeat("a", 200) + "/" + strings.Repeat("b", 200)
+	src, dst := ignoredRepo(t, map[string]string{
+		".gitignore": "u/\nok\n\n" + m + "\n.env\n", "u/keep": "k", "u/" + long + "/f": "x", "ok": "x",
+	})
+	temp := t.TempDir()
+	for len(temp) < limit-450 {
+		temp = filepath.Join(temp, strings.Repeat("t", 100))
+	}
+	if err := os.MkdirAll(temp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", temp)
+	res := copyIgnored(t, git.New(), src, dst, IgnoredCopyOptions{})
+	if !has(t, afero.NewOsFs(), filepath.Join(dst, "u", "keep")) || !has(t, afero.NewOsFs(), filepath.Join(dst, "ok")) {
+		t.Errorf("copied %.200q (warnings %.200v)", tree(t, dst), res.Warnings)
+	}
+	if has(t, afero.NewOsFs(), filepath.Join(dst, "u", long, "f")) {
+		t.Error("the path that could not be checked was copied")
+	}
+	if got := lines(res, SkipUnverified); len(got) != 1 || !strings.HasPrefix(got[0], "u/aaa") {
+		t.Errorf("unverified = %.200q", got)
+	}
+}
+
+// An exception written for a name that is not plain ASCII applies however the
+// disk stores it; an ASCII one that hits the decomposed form only does not.
+func TestCopyIgnored_UnicodeExceptionWithGit(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("git composes names on macOS only")
+	}
+	for name, c := range map[string]struct {
+		negation string
+		copied   []string
+	}{
+		"written for the name":   {"!" + composed, []string{"d/", "d/" + decomposed}},
+		"written decomposed":     {"!" + decomposed, []string{"d/", "d/" + decomposed}},
+		"ascii, decomposed only": {"!cle*", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src, dst := ignoredRepo(t, map[string]string{
+				".gitignore": "d/\n" + m + "\n*.pem\n" + c.negation + "\n", "d/" + decomposed: "s",
+			})
+			res := copyIgnored(t, git.New(), src, dst, IgnoredCopyOptions{})
+			if got := tree(t, dst); !reflect.DeepEqual(got, c.copied) {
+				t.Errorf("copied %q, want %q (warnings %v)", got, c.copied, res.Warnings)
+			}
+		})
+	}
+}
+
+// gitShim puts a shell script first on PATH as git, running body and then
+// the real git.
+func gitShim(t *testing.T, body string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell script for git")
+	}
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" + body + "\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// The limit is on the whole check: calls that each fit in it do not add up
+// past it.
+func TestCopyIgnored_CheckHasOneTimeLimit(t *testing.T) {
+	src, dst := ignoredRepo(t, map[string]string{".gitignore": m + "\nzz\n\nok\n", "ok": "x"})
+	gitShim(t, `case "$*" in *status*) ;; *) sleep 0.4 ;; esac`)
+	defer func(d time.Duration) { markerCheckTimeout = d }(markerCheckTimeout)
+	markerCheckTimeout = time.Second
+
+	res := copyIgnored(t, git.New(), src, dst, IgnoredCopyOptions{})
+	if got := lines(res, SkipUnverified); !reflect.DeepEqual(got, []string{"ok"}) {
+		t.Errorf("unverified = %q (warnings %v)", got, res.Warnings)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "gave up after 1s") {
+		t.Errorf("warnings = %q", res.Warnings)
+	}
+}
+
+// A signal during the check ends it: nothing is copied, nothing is left in
+// the temporary folder.
+func TestCopyIgnored_InterruptedCheck(t *testing.T) {
+	src, dst := ignoredRepo(t, map[string]string{".gitignore": m + "\nzz\n\nok\n", "ok": "x"})
+	gitShim(t, `case "$*" in *check-ignore*) kill -TERM $PPID; sleep 20 ;; esac`)
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+
+	start := time.Now()
+	_, err := CopyIgnored(afero.NewOsFs(), git.New(), src, dst, IgnoredCopyOptions{})
+	var interrupted *Interrupted
+	if !errors.As(err, &interrupted) || interrupted.Signal != syscall.SIGTERM {
+		t.Errorf("err = %v, want interrupted by SIGTERM", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("the check was not cut off: %s", time.Since(start))
+	}
+	if got := tree(t, dst); got != nil {
+		t.Errorf("copied %q", got)
+	}
+	if left, err := os.ReadDir(temp); err != nil || len(left) != 0 {
+		t.Errorf("temporary folder holds %v, %v", left, err)
 	}
 }

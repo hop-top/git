@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 	"hop.top/git/internal/config"
 	"hop.top/git/internal/hop"
+	"hop.top/git/internal/services"
 )
 
 // newTestHub builds a hub whose registered branches all have on-disk
@@ -180,6 +181,23 @@ func TestHumanBytes(t *testing.T) {
 	for _, tc := range tests {
 		if got := humanBytes(tc.in); got != tc.want {
 			t.Errorf("humanBytes(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// A marked skip says where the marker's pattern is.
+func TestSkipDescription_NamesMarkedRules(t *testing.T) {
+	for _, c := range []struct {
+		rules []string
+		want  string
+	}{
+		{nil, "ignore rule marked #-hop-#"},
+		{[]string{".gitignore:4"}, "ignore rule marked #-hop-#: .gitignore:4"},
+		{[]string{"a:1", "b:2", "c:3", "d:4", "e:5"}, "ignore rule marked #-hop-#: a:1, b:2, c:3 and 2 more"},
+	} {
+		got := skipDescription(services.IgnoredSkip{Path: "p", Reason: services.SkipMarked, Rules: c.rules})
+		if got != c.want {
+			t.Errorf("%q: got %q, want %q", c.rules, got, c.want)
 		}
 	}
 }

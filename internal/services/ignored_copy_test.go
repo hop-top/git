@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,11 +20,8 @@ type fakeIgnoredGit struct {
 	lastDir string
 	lastCmd []string
 
-	rules            map[string]fakeIgnoreRule
-	ignoreFiles      []string
-	checkIgnoreErr   error
-	checkIgnoreCalls int
-	composes         bool // core.precomposeunicode
+	ignoreFiles []string
+	composes    bool // core.precomposeunicode
 }
 
 func (f *fakeIgnoredGit) RunInDir(dir string, cmd string, args ...string) (string, error) {
@@ -33,32 +31,23 @@ func (f *fakeIgnoredGit) RunInDir(dir string, cmd string, args ...string) (strin
 	return strings.ReplaceAll(f.out, "\n", "\x00"), f.err
 }
 
-// CheckIgnore reports the paths present in f.rules as matched by that rule
-// and every other path as matching none.
-func (f *fakeIgnoredGit) CheckIgnore(_ string, paths []string) ([]git.IgnoreMatch, error) {
-	f.checkIgnoreCalls++
-	if f.checkIgnoreErr != nil {
-		return nil, f.checkIgnoreErr
+// MatchRules asks real git: the rules are matched apart from any worktree,
+// so an empty folder stands in for the fixture's.
+func (f *fakeIgnoredGit) MatchRules(ctx context.Context, _ string, layers [][]git.RuleFile, paths []git.RulePath) ([]git.RuleMatch, error) {
+	worktree, err := os.MkdirTemp("", "worktree-")
+	if err != nil {
+		return nil, err
 	}
-	matches := make([]git.IgnoreMatch, len(paths))
-	for i, p := range paths {
-		if r, ok := f.rules[p]; ok {
-			matches[i] = git.IgnoreMatch{Source: r.source, Line: r.line, Pattern: r.pattern}
-		}
-	}
-	return matches, nil
+	defer func() { _ = os.RemoveAll(worktree) }()
+	return git.New().MatchRules(ctx, worktree, layers, paths)
 }
 
-func (f *fakeIgnoredGit) PrecomposesUnicode(string) (bool, error) { return f.composes, nil }
+func (f *fakeIgnoredGit) PrecomposesUnicode(context.Context, string) (bool, error) {
+	return f.composes, nil
+}
 
-func (f *fakeIgnoredGit) IgnoreFiles(string) ([]string, error) { return f.ignoreFiles, nil }
-
-// fakeIgnoreRule is one `check-ignore -v` record: which ignore file, which
-// line of it, and the pattern text at that line.
-type fakeIgnoreRule struct {
-	source  string
-	line    int
-	pattern string
+func (f *fakeIgnoredGit) IgnoreFiles(context.Context, string) ([]string, error) {
+	return f.ignoreFiles, nil
 }
 
 func TestListIgnoredEntries_ParsesOnlyIgnoredLines(t *testing.T) {

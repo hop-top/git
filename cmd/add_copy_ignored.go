@@ -1,7 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"strings"
+	"syscall"
 
 	"github.com/spf13/afero"
 	"github.com/spf13/cobra"
@@ -139,6 +143,14 @@ func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath,
 		Exclude:     exclude,
 		DryRun:      dryRun,
 	})
+	var interrupted *services.Interrupted
+	if errors.As(err, &interrupted) {
+		// End as the signal would have; nothing is left behind.
+		if s, ok := interrupted.Signal.(syscall.Signal); ok {
+			os.Exit(128 + int(s))
+		}
+		os.Exit(1)
+	}
 	if err != nil {
 		output.Warn("could not copy ignored files: %v", err)
 		return
@@ -195,7 +207,7 @@ func skipDescription(s services.IgnoredSkip) string {
 	case services.SkipExists:
 		return "already present in the new worktree"
 	case services.SkipMarked:
-		return leftInFolder(s) + "ignore rule marked " + services.IgnoredCopyMarker
+		return leftInFolder(s) + "ignore rule marked " + services.IgnoredCopyMarker + namedRules(s.Rules)
 	case services.SkipUnverified:
 		return leftInFolder(s) + "ignore rule could not be checked for " + services.IgnoredCopyMarker
 	case services.SkipVenv:
@@ -206,6 +218,19 @@ func skipDescription(s services.IgnoredSkip) string {
 		return config.KeyAddCopyIgnoredExclude
 	}
 	return string(s.Reason)
+}
+
+// namedRules says where the marked patterns are: git check-ignore on the
+// worktree shows whichever rule wins there, which may be another.
+func namedRules(rules []string) string {
+	const shown = 3
+	switch n := len(rules); {
+	case n == 0:
+		return ""
+	case n > shown:
+		return fmt.Sprintf(": %s and %d more", strings.Join(rules[:shown], ", "), n-shown)
+	}
+	return ": " + strings.Join(rules, ", ")
 }
 
 // leftInFolder prefixes the description of a skip that is some of a copied
