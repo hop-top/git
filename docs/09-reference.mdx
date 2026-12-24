@@ -531,7 +531,7 @@ gate, failure) the records still print and the exit status is 1.
 | `checked_against` | string | *json/yaml only*; `worktree` records: the branch the merged check compared the worktree's branch against; absent when no check ran (worktree missing on disk, or skipped before the check) |
 | `checked_against_source` | string | *json/yaml only*; why `checked_against` was picked: `override` (`--base`), `base` (the worktree's recorded base), `compareBranch` (the hub's `compareBranch` setting) or `default` (the hub's default branch) |
 | `checked_against_note` | string | *json/yaml only*; set when the first choice was passed over: the recorded base (or `compareBranch`) no longer exists locally, so the next one was used |
-| `reason` | string | *json/yaml only*; why the entry was left in place: the safety gate's refusal, a failure, a `--merged` skip (current worktree, missing path), a hopspace still used by another hub; absent when removed |
+| `reason` | string | *json/yaml only*; why the entry was left in place: the safety gate's refusal, a failure, a `--merged` skip (current worktree, missing path), a hopspace another hub uses or may use; absent when removed |
 | `dry_run` | bool | *json/yaml only*; `true` under `--dry-run`, absent otherwise |
 | `volumes` | string | *json/yaml only*; `hub` and `hopspace` records: what the removal did (under `--dry-run`, would do) with the volume data in it: `kept` (the default: moved aside to `$GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/`, or left in place when it cannot be moved or the hopspace stays) or `deleted` (`--delete-volumes`); absent when it holds none |
 | `volume_paths` | string[] | *json/yaml only*; where kept volume data is now, or where deleted data was; under `--dry-run`, where it is now |

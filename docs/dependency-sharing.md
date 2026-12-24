@@ -480,6 +480,8 @@ hop env gc` and `doctor` count an install as used when a worktree of any such
 hub links to it, whatever that worktree's lockfiles now are. The hubs are those
 `state.json` and the shared hopspace's own `hop.json` record, so one missing
 from either is still found.
+[Removing a hub](04-commands.mdx#removing-a-hub) goes by the same two sources to
+decide whether the hopspace stays.
 
 When it cannot be told whether an install is used, it is kept and the reason
 says why. Only hubs that could share the hopspace count: `--global` hubs of
