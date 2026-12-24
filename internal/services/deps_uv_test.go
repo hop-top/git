@@ -17,8 +17,11 @@ import (
 const fakeUV = `#!/bin/sh
 echo "uv $* in $PWD" >> "$FAKE_LOG"
 env=${UV_PROJECT_ENVIRONMENT:-.venv}
+[ "$1" != venv ] || env=$2
 mkdir -p "$env/bin" "$env/lib"
 echo "home = /usr" > "$env/pyvenv.cfg"
+printf '#!/bin/sh\n' > "$env/bin/python"
+chmod +x "$env/bin/python"
 `
 
 func newUVFixture(t *testing.T) pyFixture {
@@ -26,6 +29,7 @@ func newUVFixture(t *testing.T) pyFixture {
 	f := newPyFixture(t)
 	f.tool(t, "uv", fakeUV)
 	t.Setenv("UV_PROJECT_ENVIRONMENT", "")
+	t.Setenv("UV_PYTHON", "")
 	return f
 }
 

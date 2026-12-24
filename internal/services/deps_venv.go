@@ -149,37 +149,43 @@ func (pm *PackageManager) runInVenv(worktreePath, venv string) error {
 			name = path
 		}
 	}
+	settings, err := pm.readyUV(worktreePath, venv)
+	if err != nil {
+		return err
+	}
 	install := exec.Command(name, pm.InstallCmd[1:]...)
 	install.Dir = worktreePath
 	// PWD as exec sets it when Env is left nil.
-	install.Env = append(venvEnv(os.Environ(), venv, pm.InstallCmd), "PWD="+worktreePath)
+	install.Env = append(append(venvEnv(os.Environ(), worktreePath, venv), settings...), "PWD="+worktreePath)
 	if out, err := install.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to install %s deps: %w: %s", pm.Name, err, lastLine(out))
+		return fmt.Errorf("failed to install %s deps: %w: %s%s", pm.Name, err, lastLine(out), pm.uvHint(venv, out))
 	}
 	return nil
 }
 
 // redirecting are the settings that send pip or uv to another environment
-// or project.
+// or project. For `uv pip`, UV_PYTHON is one: it names the environment
+// installed into, ahead of VIRTUAL_ENV.
 var redirecting = []string{
 	"VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME", "PATH",
 	"PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_USER", "PIP_PYTHON", "PIP_REQUIRE_VIRTUALENV",
 	"UV_PROJECT", "UV_WORKING_DIR", "UV_WORKING_DIRECTORY", "UV_NO_PROJECT",
 	"UV_SYSTEM_PYTHON", "UV_PIP_SYSTEM_PYTHON", "UV_BREAK_SYSTEM_PACKAGES",
+	uvPython,
 }
 
-// venvEnv is env with the virtual environment at venv activated for cmd.
-// The redirecting settings are dropped, and a pip from outside a virtual
-// environment refuses to run. UV_PYTHON picks the interpreter `uv sync`
-// builds the environment with, but is the install target of `uv pip`.
-func venvEnv(env []string, venv string, cmd []string) []string {
-	dropped := redirecting
-	if strings.Contains(strings.Join(cmd, " "), "pip ") {
-		dropped = append(slices.Clone(dropped), "UV_PYTHON")
-	}
+// venvEnv is env with the virtual environment at venv activated. The
+// redirecting settings are dropped, as is a UV_PROJECT_ENVIRONMENT that is
+// not inside worktreePath, and a pip from outside a virtual environment
+// refuses to run.
+func venvEnv(env []string, worktreePath, venv string) []string {
 	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
-		key, _, _ := strings.Cut(kv, "=")
-		return slices.Contains(dropped, strings.ToUpper(key))
+		key, value, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(key, uvProjectEnvironment) {
+			_, ok := inWorktree(worktreePath, value)
+			return !ok
+		}
+		return slices.Contains(redirecting, strings.ToUpper(key))
 	})
 	return append(out,
 		"VIRTUAL_ENV="+venv,

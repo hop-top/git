@@ -90,6 +90,9 @@ type PackageManager struct {
 	// projectEnv is UV_PROJECT_ENVIRONMENT, for the built-in uv, until
 	// detection resolves it against a worktree (forWorktree).
 	projectEnv string
+	// builtinUV marks git-hop's own uv definition. One the user defines
+	// under that name is run as written (readyUV).
+	builtinUV bool
 	// skipReason, when set, is why this manager's install is left to the
 	// user: detected, but never installed or audited.
 	skipReason string
@@ -172,7 +175,7 @@ func (pm *PackageManager) Install(targetDir string, worktreePath string) error {
 		return nil
 	}
 
-	// uv is kept to the worktree's environment, whatever its command.
+	// uv runs with the worktree's environment activated, as pip does.
 	if pm.Name == "uv" {
 		return pm.runInVenv(worktreePath, filepath.Join(worktreePath, pm.DepsDir))
 	}
