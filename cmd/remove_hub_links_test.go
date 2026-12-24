@@ -182,6 +182,22 @@ func TestRemoveHub_MissingWorktreeUnderALinkedParent(t *testing.T) {
 	assert.True(t, rec.Removed, out)
 }
 
+// The ports entry prune leaves of a gone worktree is no sign of another hub,
+// though its path goes through a link.
+func TestRemoveHub_PortsEntryOfAGoneWorktree(t *testing.T) {
+	w := newDiskWorld(t)
+	w.hubs("real/g1")
+	w.link("real", "lk")
+	w.inState("lk/g1")
+	w.records("lk/g1")
+	w.env("lk/g1", "real/g1", "gone")
+	require.NoError(t, os.RemoveAll(filepath.Join(w.hopspace, "volumes")))
+
+	rec, out := w.removeAsPreviewed("lk/g1")
+
+	assert.True(t, rec.Removed, out)
+}
+
 // What the command removes for a target: never a symlink, never a
 // directory other than the one the path leads to.
 func TestHubTarget(t *testing.T) {

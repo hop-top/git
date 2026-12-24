@@ -8,92 +8,63 @@ import (
 	"hop.top/git/internal/config"
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
-	"hop.top/git/internal/services"
 	"hop.top/git/internal/state"
 )
 
-// pruneWorktreeRecords drops what the hopspace of the hub at hubPath holds
-// for its worktree of branch at wtPath, gone, whose hop.json entry prune
-// drops: the record in a shared hopspace's hop.json, and the ports.json and
-// volumes.json entries. Left behind, the record would later pass for
-// another hub's. Volume data is never touched, and the entries stay when
-// they are the only record of where some of it is. Under dryRun nothing is
-// written. A failure is a warning.
-func pruneWorktreeRecords(fs afero.Fs, repoID string, hub *hop.Hub, hubPath, branch, wtPath string, dryRun bool) []goneHubDrop {
+// pruneWorktreeRecord drops the record that the hopspace the hub at hubPath
+// shares holds for its worktree of branch at wtPath, gone, whose hop.json
+// entry prune drops: left behind, it would later pass for another hub's.
+// registry is git's worktree list; a worktree git still has elsewhere, moved
+// with plain git, keeps the record. The ports.json and volumes.json entries
+// stay: they alone say which ports and data are the worktree's. Under dryRun
+// nothing is written. A failure is a warning.
+func pruneWorktreeRecord(fs afero.Fs, repoID string, hub *hop.Hub, hubPath, branch, wtPath, registry string, dryRun bool) []goneHubDrop {
 	hsPath := hop.ResolveHopspacePath(hubPath, hub.Config.Repo)
-	prefix := "Pruning"
-	if dryRun {
-		prefix = "[dry-run] Would prune"
+	if !hop.SharedHopspace(hsPath, hubPath) || worktreeElsewhere(fs, registry, branch, wtPath) {
+		return nil
 	}
-	var out []goneHubDrop
-	drop := func(kind, what, key string) {
-		file := filepath.Join(hsPath, goneHubRecordFiles[kind])
-		output.Info("%s %s: %s:%s (%s) from %s", prefix, what, repoID, branch, key, file)
-		out = append(out, goneHubDrop{rec: newPruneRecord(kind, repoID, branch, key, dryRun), file: file})
+	hs, err := hop.LoadHopspace(fs, hsPath)
+	if err != nil {
+		return nil
 	}
-
-	// A hub spelled through a symlink may have led elsewhere: what another
-	// spelling records too is not surely this hub's.
-	doubtful := func(string) bool { return false }
-	if hs, err := hop.LoadHopspace(fs, hsPath); err == nil && hop.SharedHopspace(hsPath, hubPath) {
-		spellings := spellingsByDir{}
-		for _, e := range hs.Config.Branches {
-			spellings.add(e.Hub, e.Path)
+	spellings := spellingsByDir{}
+	for _, e := range hs.Config.Branches {
+		spellings.add(e.Hub, e.Path)
+	}
+	match := func(_ string, e config.HopspaceBranch) bool {
+		if e.Hub == "" || !state.SamePath(e.Hub, hubPath) || !state.SamePath(e.Path, wtPath) {
+			return false
 		}
-		doubtful = func(hub string) bool { return throughLink(hub) && spellings.of(wtPath) > 1 }
-		match := func(_ string, e config.HopspaceBranch) bool {
-			return e.Hub != "" && state.SamePath(e.Hub, hubPath) && state.SamePath(e.Path, wtPath) && !doubtful(e.Hub)
-		}
-		keys := hs.Records(match)
-		if len(keys) > 0 && !dryRun {
+		// A hub spelled through a symlink may have led elsewhere: what
+		// another spelling records too is not surely this hub's.
+		return !throughLink(e.Hub) || spellings.of(wtPath) < 2
+	}
+	file := filepath.Join(hsPath, goneHubRecordFiles[pruneKindHopspaceRecord])
+	prefix := "[dry-run] Would prune"
+	keys := hs.Records(match)
+	if !dryRun {
+		prefix = "Pruning"
+		if len(keys) > 0 {
 			if keys, err = hs.DropRecords(hubPath, match); err != nil {
-				output.Warn("Failed to drop the record of %s from %s: %v", wtPath, filepath.Join(hsPath, "hop.json"), err)
+				output.Warn("Failed to drop the record of %s from %s: %v", wtPath, file, err)
 			}
 		}
-		for _, k := range keys {
-			drop(pruneKindHopspaceRecord, "hopspace record", k)
-		}
 	}
-
-	entry, entryHub, volumes, found := services.WorktreeEnvEntry(fs, hsPath, hubPath, wtPath, branch)
-	if !found || entryHub != "" && doubtful(entryHub) {
-		return out
-	}
-	if dir := onlyRecorded(fs, hsPath, volumes); dir != "" {
-		output.Info("Keeping the ports and volumes entry of %s: only it records the volume data at %s", wtPath, dir)
-		return out
-	}
-	if !dryRun {
-		if err := services.DropEnvEntry(fs, hsPath, hubPath, wtPath, branch); err != nil {
-			output.Warn("Failed to update ports and volumes: %v", err)
-			return out
-		}
-	}
-	drop(pruneKindPortsEntry, "ports entry", entry.Key)
-	if entry.Volumes {
-		drop(pruneKindVolumesEntry, "volumes entry", entry.Key)
+	var out []goneHubDrop
+	for _, k := range keys {
+		output.Info("%s hopspace record: %s:%s (%s) from %s", prefix, repoID, branch, k, file)
+		out = append(out, goneHubDrop{rec: newPruneRecord(pruneKindHopspaceRecord, repoID, branch, k, dryRun), file: file})
 	}
 	return out
 }
 
-// onlyRecorded is the first of volumes, a worktree's directories, holding
-// data that only its entry points at: one outside the hopspace's volumes
-// directory and basePath, where removals look anyway. "" when none.
-func onlyRecorded(fs afero.Fs, hsPath string, volumes map[string]string) string {
-	roots := []string{filepath.Join(hsPath, "volumes")}
-	if cfg, err := config.NewLoader(fs).LoadVolumesConfig(hsPath); err == nil && cfg.BasePath != "" {
-		roots = append(roots, cfg.BasePath)
-	}
-	for _, dir := range volumes {
-		inRoot := false
-		for _, root := range roots {
-			if _, ok := below(dir, root); ok {
-				inRoot = true
-			}
-		}
-		if !inRoot && holdsData(fs, dir) {
-			return dir
+// worktreeElsewhere reports whether git, by its worktree list, has branch
+// checked out in a directory that is there and is not wtPath.
+func worktreeElsewhere(fs afero.Fs, registry, branch, wtPath string) bool {
+	for _, wt := range hop.ParseWorktreeListPorcelain(registry) {
+		if wt.Branch == branch && !state.SamePath(wt.Path, wtPath) && hop.WorktreeDirPresent(fs, wt.Path) {
+			return true
 		}
 	}
-	return ""
+	return false
 }

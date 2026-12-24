@@ -60,3 +60,14 @@ exec git-hop remove --dry-run $WORK/lk/app
 stdout 'Would remove hopspace data'
 exec git-hop remove --no-prompt $WORK/lk/app
 stdout 'Cleaning up hopspace data'
+
+# a worktree moved with plain git is still the hub's: its record stays
+exec git config --global --unset hop.worktreeLocation
+exec git-hop --global file://$WORK/origin.git hub
+cd hub/hops/main
+exec git-hop add moved
+exec git worktree move ../moved $WORK/elsewhere
+exec git-hop prune
+stdout 'Pruning hop.json entry: .*moved'
+! stdout 'Pruning hopspace record'
+exec sh -c 'grep -q hub/hops/moved $WORK/data/*/origin/hop.json'
