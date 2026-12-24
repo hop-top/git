@@ -36,6 +36,10 @@ func initRepoWithDotGithub(t *testing.T) string {
 	mustRun(t, "git", "init", repoPath)
 	mustRun(t, "git", "-C", repoPath, "config", "user.name", "T")
 	mustRun(t, "git", "-C", repoPath, "config", "user.email", "t@e.x")
+	// A commit starts `git maintenance run --auto` in the background, which
+	// can still hold objects/maintenance.lock once commit has returned, and
+	// takes it away while the tests walk and copy the repository.
+	mustRun(t, "git", "-C", repoPath, "config", "maintenance.auto", "false")
 
 	if err := os.MkdirAll(filepath.Join(repoPath, ".github", "workflows"), 0755); err != nil {
 		t.Fatalf("mkdir .github: %v", err)
