@@ -130,7 +130,7 @@ func StartEnv(fs afero.Fs, t EnvTarget, globalConfig *config.GlobalConfig, b bus
 			output.Warn("Failed to initialize dependency manager: %v", err)
 		} else if err := depsManager.EnsureDeps(t.Root, t.Branch); err != nil {
 			output.Warn("Failed to ensure dependencies: %v", err)
-		} else {
+		} else if depsManager.Busy() == 0 {
 			t.status("Dependencies ready.")
 		}
 	}

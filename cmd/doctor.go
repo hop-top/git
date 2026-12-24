@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/spf13/afero"
 	"github.com/spf13/cobra"
@@ -13,6 +15,7 @@ import (
 	"hop.top/git/internal/git"
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
+	"hop.top/git/internal/services"
 	"hop.top/git/internal/state"
 )
 
@@ -121,7 +124,12 @@ touched, no state or hop.json rewritten, and no backup snapshot taken.
 
 Exit status, like git fsck: 0 when healthy or only warnings were found,
 1 when an issue was reported and not fixed. With --fix, 0 only if every
-issue was fixed; with --fix --dry-run, only if every issue would be.`,
+issue was fixed; with --fix --dry-run, only if every issue would be.
+
+A dependency folder another git-hop run is installing into is a warning,
+and the last line says it was not checked. A broken one that --fix has to
+leave to such a run is not fixed, so the status is 1. So it is for one
+whose lock cannot be checked, which --fix cannot repair at all.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		fs := afero.NewOsFs()
 		cwd, err := os.Getwd()
@@ -156,6 +164,9 @@ var errDoctorUnresolved = errors.New("doctor found issues it did not fix")
 func doctorResult(r doctorReport) error {
 	type key struct{ check, subject string }
 	resolved := map[key]bool{}
+	for branch := range r.settled {
+		resolved[key{doctorCheckDependencies, branch}] = true
+	}
 	for _, rec := range r.records {
 		if rec.Kind == doctorKindFixed || rec.Kind == doctorKindWouldFix {
 			resolved[key{rec.Check, rec.Subject}] = true
@@ -226,7 +237,13 @@ const (
 type doctorReport struct {
 	issuesFound bool
 	fixed       int
-	records     []doctorRecord
+	// blocked counts, by cause, the dependency directories a lock kept
+	// from being checked or repaired.
+	blocked map[services.LockCause]int
+	// settled holds the branches with a dependency issue another run
+	// repaired before --fix got to it.
+	settled map[string]bool
+	records []doctorRecord
 	// misplaced holds data-home hopspace paths whose hopspace sits, not
 	// moved, at another hop.dataLayout's path (checkMisplacedHopspaces).
 	// The hub check reports no such hopspace missing and creates none:
@@ -466,13 +483,41 @@ func inspectState(fs afero.Fs, g git.GitInterface, r *doctorReport) (*state.Stat
 	return st, stateIssues
 }
 
+// block counts a dependency directory cause kept from being checked or
+// repaired.
+func (r *doctorReport) block(cause services.LockCause) {
+	if r.blocked == nil {
+		r.blocked = map[services.LockCause]int{}
+	}
+	r.blocked[cause]++
+}
+
+// blockedLine says how many directories were not looked after, and why.
+func (r doctorReport) blockedLine() string {
+	total, causes := 0, []string{}
+	for cause, n := range r.blocked {
+		total += n
+		causes = append(causes, string(cause))
+	}
+	slices.Sort(causes)
+	return fmt.Sprintf("%d dependency folder(s) not checked or repaired: %s; see above, then run 'git hop doctor' again.",
+		total, strings.Join(causes, ", "))
+}
+
 // summarizeDoctor prints doctor's verdict. Under --dry-run the counts
 // describe what a real --fix would do, so the wording must never claim a
 // repair landed.
 func summarizeDoctor(opts doctorOpts, r doctorReport) {
 	output.Info("\n=== Summary ===")
+	// The last line: what an install running meanwhile kept from being
+	// checked or repaired, so the verdict is never read as complete.
+	if len(r.blocked) > 0 {
+		defer output.Info("%s", r.blockedLine())
+	}
 	if !r.issuesFound {
-		output.Info("No issues found. Your git-hop installation is healthy!")
+		if len(r.blocked) == 0 {
+			output.Info("No issues found. Your git-hop installation is healthy!")
+		}
 		return
 	}
 

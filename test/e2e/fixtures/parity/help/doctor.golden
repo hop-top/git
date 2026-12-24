@@ -76,6 +76,11 @@ Exit status, like git fsck: 0 when healthy or only warnings were found,
 1 when an issue was reported and not fixed. With --fix, 0 only if every
 issue was fixed; with --fix --dry-run, only if every issue would be.
 
+A dependency folder another git-hop run is installing into is a warning,
+and the last line says it was not checked. A broken one that --fix has to
+leave to such a run is not fixed, so the status is 1. So it is for one
+whose lock cannot be checked, which --fix cannot repair at all.
+
 Usage:
   git-hop doctor [flags]
 

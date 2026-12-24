@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/spf13/afero"
+	"hop.top/git/internal/filelock"
 	"hop.top/git/internal/state"
 )
 
@@ -44,17 +45,12 @@ func (m *DepsManager) beginInstall(depsDir string) error {
 	return afero.WriteFile(m.fs, path, []byte(depsDir+"\n"), 0o644)
 }
 
-// endInstall removes the record of the install into depsDir, and the
-// records' directory once empty. A record left behind only means the next
-// install runs again, so failures are not reported.
+// endInstall removes the record of the install into depsDir. A record left
+// behind only means the next install runs again, so failures are not
+// reported. The records' directory stays: removing it once empty could take
+// it from under another run writing a record.
 func (m *DepsManager) endInstall(depsDir string) {
-	path := m.pendingPath(depsDir)
-	if m.fs.Remove(path) != nil {
-		return
-	}
-	if empty, err := afero.IsEmpty(m.fs, filepath.Dir(path)); err == nil && empty {
-		_ = m.fs.Remove(filepath.Dir(path))
-	}
+	_ = m.fs.Remove(m.pendingPath(depsDir))
 }
 
 // DropInstallRecords forgets the unfinished installs of the worktree at
@@ -75,9 +71,10 @@ func DropInstallRecords(fs afero.Fs, hopspacePath, worktreePath string) {
 		if err != nil || !isBelow(state.ResolvePath(strings.TrimSpace(string(depsDir))), worktree) {
 			continue
 		}
+		// Not the record of an install running now.
+		if filelock.Held(filepath.Join(DepsStorePath(hopspacePath), locksDir, record.Name()+".lock")) {
+			continue
+		}
 		_ = fs.Remove(path)
-	}
-	if empty, err := afero.IsEmpty(fs, dir); err == nil && empty {
-		_ = fs.Remove(dir)
 	}
 }

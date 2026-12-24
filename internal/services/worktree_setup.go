@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"strings"
 
 	"github.com/spf13/afero"
 	"hop.top/git/internal/config"
@@ -67,6 +68,11 @@ func setUpWorktreeDeps(fs afero.Fs, t EnvTarget, globalConfig *config.GlobalConf
 	output.Info("Setting up dependencies...")
 	if err := dm.EnsureDeps(t.Root, t.Branch); err != nil {
 		output.Warn("Failed to ensure dependencies: %v", err)
+		return false
+	}
+	// Left alone for a lock: not all of them are set up.
+	if busy := dm.BusyManagers(); len(busy) > 0 {
+		output.Warn("Dependencies not all set up: skipped %s, see above", strings.Join(busy, ", "))
 		return false
 	}
 	// Nothing was: the warnings say why.

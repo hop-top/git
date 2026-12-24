@@ -247,6 +247,16 @@ func checkDependencies(fs afero.Fs, hubPath string, opts doctorOpts, r *doctorRe
 		case services.IssueMissingTool:
 			msg = fmt.Sprintf("missing %s: %s not found in PATH", issue.PM.DepsDir, issue.Tool)
 			output.Warn("  %s: %s", issue.Branch, msg)
+		case services.IssueInstalling:
+			msg = fmt.Sprintf("another git-hop run is installing %s", issue.PM.DepsDir)
+			if issue.LockError != "" {
+				msg = fmt.Sprintf("cannot check %s: its lock: %s", issue.PM.DepsDir, issue.LockError)
+			}
+			// --fix tries the lock, and counts what it then has to leave.
+			if !opts.fix || !opts.mutating() {
+				r.block(issue.Cause)
+			}
+			output.Warn("  %s: %s", issue.Branch, msg)
 		case services.IssueSupersededLink:
 			msg = fmt.Sprintf("%s links to shared install %s from %s, which another lockfile supersedes; --fix removes the links", issue.PM.DepsDir, issue.TargetName(), issue.PM.LockFiles[0])
 			output.Error("  %s: %s", issue.Branch, msg)
@@ -312,6 +322,14 @@ func fixDependencies(depsManager *services.DepsManager, issues []services.Issue,
 	if !opts.mutating() {
 		// A preview must give the verdict the real run will.
 		issues = slices.DeleteFunc(issues, func(i services.Issue) bool {
+			// The run installing it will have left nothing to repair.
+			if i.Type == services.IssueInstalling {
+				// An unreadable lock stops the real run too.
+				if i.Cause == services.CauseUnchecked {
+					recordLeft(i, r)
+				}
+				return true
+			}
 			tool, unrepairable := depsManager.Unrepairable(i)
 			if unrepairable {
 				i.Tool = tool
@@ -340,6 +358,34 @@ func fixDependencies(depsManager *services.DepsManager, issues []services.Issue,
 		r.failed(doctorCheckDependencies, depsManager.RepoPath, "fix dependency issues: %v", err)
 		return
 	}
+	// Repaired by another run meanwhile: resolved, and not this run's doing.
+	for _, settled := range depsManager.Settled() {
+		if r.settled == nil {
+			r.settled = map[string]bool{}
+		}
+		r.settled[settled.Branch] = true
+		issues = slices.DeleteFunc(issues, func(i services.Issue) bool {
+			return i.WorktreePath == settled.WorktreePath && i.PM.Name == settled.PM.Name
+		})
+	}
+	// Left alone for a lock: a broken one stays broken, which fails the run
+	// even when another repair of its branch landed.
+	for _, busy := range depsManager.LeftBusy() {
+		r.block(busy.Cause)
+		if busy.Type.Severity() == services.SeverityError || busy.Cause == services.CauseUnchecked {
+			recordLeft(busy, r)
+		}
+		i := slices.IndexFunc(issues, func(i services.Issue) bool {
+			return i.WorktreePath == busy.WorktreePath && i.PM.Name == busy.PM.Name
+		})
+		if i < 0 {
+			continue
+		}
+		if issues[i].Type == services.IssueLocalFolder {
+			reclaimable -= issues[i].Size
+		}
+		issues = slices.Delete(issues, i, i+1)
+	}
 	for _, unfixed := range depsManager.Unfixed() {
 		// doctor counts an issue resolved by any repair of its branch,
 		// unless one failed.
@@ -363,6 +409,11 @@ func fixDependencies(depsManager *services.DepsManager, issues []services.Issue,
 	if reclaimable > 0 {
 		output.Info("Reclaimed %.1fMB", float64(reclaimable)/1024/1024)
 	}
+}
+
+// recordLeft records a repair a lock kept --fix from making.
+func recordLeft(issue services.Issue, r *doctorReport) {
+	r.failed(doctorCheckDependencies, issue.Branch, "repair %s: %s", issue.PM.DepsDir, issue.LockError)
 }
 
 // recordUnfixed records a repair that cannot be made for want of a program.

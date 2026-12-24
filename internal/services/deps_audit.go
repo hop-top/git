@@ -10,6 +10,12 @@ import (
 // auditDeps classifies the DepsDir of pm in worktreePath, returning the
 // issue it has, if any.
 func (m *DepsManager) auditDeps(branch, worktreePath string, pm PackageManager) (Issue, bool) {
+	return m.judgeDeps(branch, worktreePath, pm, true)
+}
+
+// judgeDeps is auditDeps; without probe it judges a directory whose lock
+// this run holds.
+func (m *DepsManager) judgeDeps(branch, worktreePath string, pm PackageManager, probe bool) (Issue, bool) {
 	// Go vendor/ is only ours to audit when vendor mode is active.
 	// Skipping here mirrors the create path (see ensurePMDeps and
 	// IsGoVendorActive); without it doctor reported "missing vendor" for
@@ -31,9 +37,6 @@ func (m *DepsManager) auditDeps(branch, worktreePath string, pm PackageManager) 
 	}
 
 	symlinkPath := filepath.Join(worktreePath, pm.DepsDir)
-	if m.userEnvironment(symlinkPath, pm) {
-		return Issue{}, false
-	}
 	expectedDepsKey := pm.GetDepsKey(expectedHash)
 	expectedDepsPath := m.getDepsPath(expectedDepsKey)
 	issue := Issue{
@@ -42,6 +45,17 @@ func (m *DepsManager) auditDeps(branch, worktreePath string, pm PackageManager) 
 		PM:           pm,
 		ExpectedHash: expectedHash,
 		DepsKey:      expectedDepsKey,
+	}
+	// Asked first: a half-made directory would pass for a broken one.
+	if running, err := m.installRunning(symlinkPath); probe && (running || err != nil) {
+		issue.Type, issue.Cause = IssueInstalling, CauseInstalling
+		if err != nil {
+			issue.Cause, issue.LockError = CauseUnchecked, err.Error()
+		}
+		return issue, true
+	}
+	if m.userEnvironment(symlinkPath, pm) {
+		return Issue{}, false
 	}
 
 	// A link is read first: afero.Exists follows links and reports a

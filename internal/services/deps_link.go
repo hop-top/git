@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,7 +27,44 @@ import (
 // package manager updates it in place. If the install or the links then
 // fail, what was taken down is put back (restoreAfterFailure), so a failed
 // attempt leaves the worktree linked as it was.
+//
+// Only one run at a time does this for a worktree's DepsDir
+// (lockTarget); ErrDepsBusy when another still is after the wait.
 func (m *DepsManager) linkDeps(worktreePath, branch string, pm PackageManager, hash, lockfilePath string) error {
+	return m.linkDepsIf(nil, worktreePath, branch, pm, hash, lockfilePath)
+}
+
+// errSettled is linkDepsIf's error when there is nothing left to do.
+var errSettled = errors.New("already set up")
+
+// linkDepsIf is linkDeps for a repair: needed, asked once the directory is
+// this run's, reports whether it still wants one. Another run may have set
+// it up since it was judged.
+func (m *DepsManager) linkDepsIf(needed func() bool, worktreePath, branch string, pm PackageManager, hash, lockfilePath string) error {
+	depsDir := filepath.Join(worktreePath, pm.DepsDir)
+	unlockTarget, err := m.lockTarget(depsDir)
+	if err != nil {
+		return err
+	}
+	defer unlockTarget()
+	if needed != nil && !needed() {
+		return errSettled
+	}
+	// Read again: a git pull during the wait changes what gets installed.
+	if lockfilePath != "" {
+		if hash, err = pm.HashLockfile(m.fs, lockfilePath); err != nil {
+			return fmt.Errorf("failed to hash lockfile: %w", err)
+		}
+	}
+	unlockUse, err := m.lockUse(depsDir, pm.GetDepsKey(hash))
+	if err != nil {
+		return err
+	}
+	defer unlockUse()
+	return m.linkDepsLocked(worktreePath, branch, pm, hash, lockfilePath)
+}
+
+func (m *DepsManager) linkDepsLocked(worktreePath, branch string, pm PackageManager, hash, lockfilePath string) error {
 	depsKey := pm.GetDepsKey(hash)
 	depsPath := m.getDepsPath(depsKey)
 	depsDir := filepath.Join(worktreePath, pm.DepsDir)

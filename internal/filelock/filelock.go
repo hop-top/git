@@ -41,15 +41,22 @@ const acquireAttempts = 5
 // and opening the lock file. Tests replace it to remove the directory.
 var beforeOpen = func(path string) {}
 
+// flock is tryFlock; tests replace it.
+var flock = tryFlock
+
 // TryAcquire attempts to acquire the lock without blocking. Returns
 // (true, nil) on success, (false, nil) if another process holds it,
 // or (false, err) on a real error (e.g. permission denied, mkdir failure).
+// On a filesystem that has no locks (some NFS, SMB and FUSE mounts) the
+// error matches errors.ErrUnsupported and no lock file is left.
 func (l *Lock) TryAcquire() (bool, error) {
 	for i := 0; i < acquireAttempts; i++ {
 		if err := os.MkdirAll(filepath.Dir(l.path), 0755); err != nil {
 			return false, fmt.Errorf("create lock dir: %w", err)
 		}
 		beforeOpen(l.path)
+		_, statErr := os.Stat(l.path)
+		created := errors.Is(statErr, os.ErrNotExist)
 		f, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR, 0644)
 		if errors.Is(err, os.ErrNotExist) {
 			// The directory went between our mkdir and our open.
@@ -58,10 +65,18 @@ func (l *Lock) TryAcquire() (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("open lock file: %w", err)
 		}
-		ok, err := tryFlock(f)
+		ok, err := flock(f)
 		if err != nil {
 			_ = f.Close()
-			return false, err
+			if !unsupported(err) {
+				return false, err
+			}
+			// Nobody can hold it, and one left here would be probed
+			// for ever after.
+			if created {
+				_ = removeIgnoringMissing(l.path)
+			}
+			return false, fmt.Errorf("%w: %w", errors.ErrUnsupported, err)
 		}
 		if !ok {
 			_ = f.Close()
@@ -109,26 +124,39 @@ func (l *Lock) Release() error {
 	return errors.Join(unErr, clErr, rmErr)
 }
 
-// Held reports whether some process currently holds the lock at path.
-// It never creates the file or its parent directory: a missing file is
-// simply not held. Used by cleanup passes to tell a stale lock file from
-// a live one before removing it.
-func Held(path string) bool {
+// Probe reports whether some process currently holds the lock at path,
+// with an error when it cannot tell (e.g. permission denied). It never
+// creates the file or its parent directory: a missing file is simply not
+// held, and neither is one on a filesystem that has no locks.
+func Probe(path string) (bool, error) {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer f.Close()
-	ok, err := tryFlock(f)
+	ok, err := flock(f)
 	if err != nil {
-		// Cannot tell; err on the side of "held" so nothing is removed.
-		return true
+		if unsupported(err) {
+			return false, nil
+		}
+		return false, err
 	}
 	if ok {
 		_ = unflock(f)
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
+}
+
+// Held is Probe for cleanup passes, which tell a stale lock file from a
+// live one before removing it: one it cannot tell about counts as held, so
+// that nothing is removed.
+func Held(path string) bool {
+	held, err := Probe(path)
+	return held || err != nil
 }
 
 func sameInode(f *os.File, path string) bool {
