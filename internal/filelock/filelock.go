@@ -41,8 +41,11 @@ const acquireAttempts = 5
 // and opening the lock file. Tests replace it to remove the directory.
 var beforeOpen = func(path string) {}
 
-// flock is tryFlock; tests replace it.
-var flock = tryFlock
+// flock and flockShared are tryFlock and tryFlockShared; tests replace them.
+var (
+	flock       = tryFlock
+	flockShared = tryFlockShared
+)
 
 // TryAcquire attempts to acquire the lock without blocking. Returns
 // (true, nil) on success, (false, nil) if another process holds it,

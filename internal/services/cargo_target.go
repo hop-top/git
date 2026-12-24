@@ -321,6 +321,9 @@ func lastCargoBuild(target string) time.Time {
 	return last
 }
 
+// borrowLock is filelock.Borrow; tests replace it.
+var borrowLock = filelock.Borrow
+
 // borrowCargoLocks takes every build lock in target shared, so no build
 // runs or starts there while it is cloned, and other clones may. Every
 // build holds one of them exclusively (Cargo before 1.98 .cargo-lock, since
@@ -344,7 +347,7 @@ func borrowCargoLocks(target string) (release func(), ok bool, err error) {
 			if e.IsDir() || !strings.HasPrefix(name, ".cargo") || !strings.HasSuffix(name, "lock") {
 				continue
 			}
-			r, ok, err := filelock.Borrow(filepath.Join(dir, name))
+			r, ok, err := borrowLock(filepath.Join(dir, name))
 			if err != nil || !ok {
 				release()
 				return nil, false, err
@@ -379,6 +382,10 @@ func cloneFromSource(ctx context.Context, req CargoTargetRequest, src cargoSourc
 		return nil, "it is on another volume than the repository's git directory", nil
 	}
 	release, ok, err := borrowCargoLocks(target)
+	// Without locks a running build cannot be seen, so nothing is cloned.
+	if errors.Is(err, errors.ErrUnsupported) {
+		return nil, "its build locks cannot be checked: the filesystem has no file locks", nil
+	}
 	if err != nil {
 		return nil, "", err
 	}
