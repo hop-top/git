@@ -357,9 +357,6 @@ tmp/
 a marker is in play and git cannot say which rule decides a path, that path
 is not copied, and one warning names it.
 
-(Earlier releases copied such paths, with a warning that markers were not
-applied.)
-
 The marker applies to the comment block immediately above a pattern; a
 blank line or another pattern ends the block. It works in every file git
 reads ignore rules from — the root `.gitignore`, nested `.gitignore`
@@ -371,10 +368,11 @@ a folder decides everything inside it. With `config/` ignored by an unmarked
 pattern, a marked `.env` pattern does not reach `config/.env`; mark
 `config/` itself to keep it out.
 
-A folder whose every file is left out is not created. `git hop add
---dry-run` and `-V` give one line for each folder left out, and one for each
-folder copied without some of its files. With no marker in any ignore file
-that applies, git is not asked and nothing is left out.
+A folder with nothing left to copy because of the marker is not created.
+`git hop add --dry-run` and `-V` give one line for each folder left out, and
+one for each folder copied without some of its files. With no marker in any
+ignore file that applies, the marker check does not run; the size limit,
+exclusions, virtual environments and dependency directories still apply.
 
 The marker cannot share the pattern's own line. Git only treats `#` as a
 comment at the start of a line, so `.tlc/ #-hop-#` would become a pattern
