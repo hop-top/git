@@ -89,7 +89,84 @@ Adding branch feature-y...
 Successfully added branch feature-y
 ```
 
-**How it works:** The transactional system automatically rolls back partial changes, allowing clean retries. If rollback isn't possible, `git hop doctor --fix` can clean up the state.
+**How it works:** git undoes a checkout that fails, so nothing is in the way of a retry. A failure after the checkout leaves the worktree, and the retry [finishes it](#interrupted-add).
+
+### Interrupted Add
+
+**What happened:** `git hop add` was ended before it was done: Ctrl-C, a
+`kill`, a closed terminal, a crash or a power loss.
+
+**What is left:** the branch and, once git has checked it out, the worktree,
+with whatever had been copied, installed or written by a hook. Nothing in it is
+removed, and `hop.json` does not record it yet. (Interrupted during its own
+checkout, git removes the worktree itself; the branch stays. Some of the folder
+can be left over: the next add moves it to the trash, whole, says where, and
+creates the worktree. When it cannot be moved, as to another volume, add is
+refused and it stays.)
+
+**Resolution:** run the same command again.
+
+```bash
+$ git hop add feature-y
+Adding branch feature-y...
+^C
+$ echo $?
+130
+$ git hop add feature-y
+Adding branch feature-y...
+Finishing the worktree an interrupted add left at /path/to/hops/feature-y
+```
+
+The second run goes through the steps after the checkout again and leaves what
+is done alone:
+
+- files a killed checkout did not write are checked out; a file that is there
+  is never overwritten, and a warning names those that differ from the branch.
+  What you staged stays staged, deletions too, and a warning names the files
+  left out for it
+- tracked files deleted after the checkout stay deleted, and a warning names
+  them
+- ignored files that are missing are copied, each entry whole
+- an install that did not finish runs again
+- a `.env` with lines git-hop did not write, a changed `HOP_PORT_*` or
+  `HOP_VOLUME_*` value among them, is moved to the trash, with a warning,
+  before the environment set-up writes a new one. When it cannot be moved it
+  stays, and the environment is not set up
+- `post-worktree-add` runs again; `pre-worktree-add` does not
+- the base branch comes from this run's start-point, and `--task` from its
+  flag, so repeat the flags. `--from` must name the commit the branch is at
+
+The worktree must be on its branch: with another one checked out in it, add is
+refused until you switch back.
+
+Until then `git hop doctor` reports the worktree and names the command, and
+`git hop repair` leaves it out of `hop.json`: neither can finish it. `git hop
+remove <branch>` drops it instead.
+
+The mark that says a worktree is unfinished is kept in git's own directory for
+it, so it is gone once the worktree is removed, and a worktree you make there
+with `git worktree add` is not taken for one. During the checkout that is git's
+lock of the worktree, with a reason of its own; git before 2.33 cannot set it,
+and there a checkout that was killed has to be removed by hand (`git worktree
+remove -f -f <path>`).
+
+**Exit status:** 128 and the signal's number, 130 for Ctrl-C and 143 for
+`SIGTERM`. A few steps take a moment to remove their temporary files first; a
+second Ctrl-C ends those at once too.
+
+A second add of the branch is refused while the first one runs. A command that
+outlives a killed git-hop (`kill <pid>`), git, an install or a hook, is not
+covered, as for [dependency installs](./dependency-sharing.md): stop it before
+you add again. Only a git still checking out is noticed, and add refused until
+it has ended.
+
+Where the add cannot be locked (a filesystem without file locks, a state
+directory that cannot be written), it warns and goes on: do not add the same
+worktree twice at the same time.
+
+`git hop remove` can create the default branch's worktree again, when `current`
+pointed at the one removed. Interrupted there, the removal is complete and
+recorded; `git hop add <default-branch>` finishes the new worktree.
 
 ### Config Mismatches
 
@@ -197,31 +274,25 @@ The hub and hopspace configurations have diverged.
 
 ## Transaction Behavior
 
-When you run `git hop add`, the system uses transactions to ensure atomicity:
+`git hop add` works in this order:
 
 1. **Pre-flight validation** - Check for existing state issues
-2. **Create worktree** - Git operation with rollback support
-3. **Register in hopspace** - Update config
-4. **Register in hub** - Update hub config
+2. **Create worktree** - git undoes a checkout that fails
+3. **Set up** - Ignored files, environment, dependencies, `post-worktree-add`;
+   a failure here only warns
+4. **Record** - State and `current`, then `hop.json`
 
-If any step fails:
-- All previous steps are automatically rolled back
-- Clear error message explains what happened
-- You can retry the operation immediately
-
-### Example Transaction Flow
+A worktree that is there and not in `hop.json`, because a step after the
+checkout failed or the run was cut off, is
+[finished by the next add](#interrupted-add) of the same branch:
 
 ```bash
 $ git hop add feature-a
-# Step 1: Validate state... ✓
-# Step 2: Create worktree... ✓
-# Step 3: Register in hopspace... ✗ (disk full)
-# Rollback: Remove worktree... ✓
-Error: Failed to register branch: disk full
+fatal: Failed to add branch to hub: no space left on device
 
-# Fix the issue (free up disk space)
+# Free up disk space, then
 $ git hop add feature-a
-# Retry succeeds because rollback was clean
+Finishing the worktree an interrupted add left at /path/to/hops/feature-a
 ```
 
 ## Best Practices

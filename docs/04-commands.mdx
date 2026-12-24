@@ -154,16 +154,22 @@ git hop add --task T-42                       # branch derived from the task
 3. Creates the worktree at `hops/&lt;branch&gt;`. Nothing already there is
    deleted: a file or a non-empty directory at that path is refused
    (exit status 1), and an empty directory is reused, as
-   `git worktree add` does
+   `git worktree add` does. The folder an interrupted add left there, once
+   git no longer knows it, is moved to the trash
 4. Copies git-ignored local files from the fork-source worktree (see below)
 5. When mise is installed and the worktree has mise config, trusts it if
    the fork-source worktree's is trusted and the same (see [`hop.add.miseTrust`](./configuration#hopaddmisetrust))
 6. Generates the worktree's ports and volumes and links shared dependencies,
    before the `post-worktree-add` hook, so the hook finds `.env`, the
    compose override and the deps (see [Add hooks](./hooks#add-hooks))
-7. Points the `current` symlink at the new worktree
+7. Points the `current` symlink at the new worktree and records the
+   worktree in `hop.json`
 8. Starts the environment, when asked (`--env-start` or `hop.env.autoStart`)
    and the worktree has one
+
+An add cut off before step 8 (Ctrl-C, a kill, a power loss) is finished by
+running the same command again: see
+[Interrupted add](./error-recovery#interrupted-add).
 
 ### Branch from a task
 
