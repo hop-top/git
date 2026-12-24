@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/afero"
 	"github.com/spf13/cobra"
@@ -71,8 +70,8 @@ merge exits 1, leaving the worktree, its hop.json entry and its branch.`,
 			// Verify cwd is inside the source branch worktree
 			if bc, ok := recordForBranch(g, hub, sourceBranch); ok {
 				absWorktree, _ := filepath.Abs(config.ResolveWorktreePath(bc.Path, hubPath))
-				absCwd, _ := filepath.Abs(cwd)
-				if absCwd != absWorktree && !strings.HasPrefix(absCwd, absWorktree+string(filepath.Separator)) {
+				// Refused too when it cannot be told.
+				if inside, _ := cwdWithin(cwd, absWorktree); !inside {
 					output.Fatal("Current directory is not inside the worktree for branch '%s'.", sourceBranch)
 				}
 			} else {
@@ -105,8 +104,8 @@ merge exits 1, leaving the worktree, its hop.json entry and its branch.`,
 		// Guard: for 2-arg form, cannot be inside source worktree when merging/removing it.
 		// (1-arg form requires being inside the source worktree to infer it.)
 		if len(args) == 2 {
-			if cwdWithin(cwd, srcPath) {
-				output.Fatal("Cannot merge branch '%s': you are currently inside its worktree. Change to a different worktree first.", sourceBranch)
+			if why := keepForCwd(cwd, srcPath, "you are currently inside its worktree"); why != "" {
+				output.Fatal("Cannot merge branch '%s': %s. Change to a different worktree first.", sourceBranch, why)
 			}
 		}
 

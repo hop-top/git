@@ -178,8 +178,8 @@ $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/, and a hint says where.
 				// Guard: cannot remove worktree while inside it
 				guardBranchCfg := hub.Config.Branches[target]
 				absWorktree, _ := filepath.Abs(config.ResolveWorktreePath(guardBranchCfg.Path, hubPath))
-				if cwdWithin(cwd, absWorktree) {
-					output.Fatal("Cannot remove branch '%s': you are currently inside its worktree. Change to a different worktree first.", target)
+				if why := keepForCwd(cwd, absWorktree, "you are currently inside its worktree"); why != "" {
+					output.Fatal("Cannot remove branch '%s': %s. Change to a different worktree first.", target, why)
 				}
 
 				opts := removeOptionsFor(cmd, hubPath, deleteRemote)
@@ -704,12 +704,12 @@ func collectMergedCandidates(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubP
 		absWorktree, _ := filepath.Abs(worktreePath)
 
 		// Skip the worktree the user is currently inside.
-		if cwdWithin(cwd, absWorktree) {
+		if why := keepForCwd(cwd, absWorktree, "currently inside this worktree"); why != "" {
 			skipped = append(skipped, mergedCandidate{
 				Branch:       branch,
 				WorktreePath: worktreePath,
 				Skip:         true,
-				Reason:       "currently inside this worktree",
+				Reason:       why,
 			})
 			continue
 		}
@@ -746,11 +746,12 @@ func collectMergedCandidates(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubP
 	for _, wt := range unregisteredWorktrees(fs, g, hub, hubPath) {
 		c := mergedCandidate{Branch: wt.key(), WorktreePath: wt.Path, GitBranch: wt.Branch, Unregistered: true}
 		absWorktree, _ := filepath.Abs(wt.Path)
+		inside := keepForCwd(cwd, absWorktree, "currently inside this worktree")
 		switch {
 		case wt.Branch == defaultBranch:
 			continue
-		case cwdWithin(cwd, absWorktree):
-			c.Skip, c.Reason = true, "currently inside this worktree"
+		case inside != "":
+			c.Skip, c.Reason = true, inside
 		case wt.Missing:
 			c.Skip, c.Reason = true, "worktree path missing; run 'git hop prune' first"
 		case hop.AddStageOf(fs, hubPath, wt.Path) != hop.AddDone:
