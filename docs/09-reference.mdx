@@ -369,7 +369,7 @@ Rules:
 - `csv`, `text` and `--porcelain` carry the columns listed for each shape
   below, in that order. Fields marked *json/yaml only* appear in `json`
   and `yaml` alone, so the columnar layouts stay stable.
-- Result shapes are versioned together (currently 1.14): a MINOR bump adds
+- Result shapes are versioned together (currently 1.15): a MINOR bump adds
   fields or enum values, a MAJOR bump renames or removes them.
 - Under `--dry-run`, `add`, `init`, `remove`, `move`, `merge`, `doctor
   --fix`, `prune`, `repair`, `env gc` and branch switch render the result
@@ -737,7 +737,7 @@ structured run has no way to confirm and exits 129 instead of deleting.
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `action` | string | `deleted`, or `would-delete` under `--dry-run` |
+| `action` | string | `deleted`, or `would-delete` under `--dry-run`; `kept` for an install another git-hop run is using, or for every orphaned install when another run holds the dependency store or its lock cannot be checked |
 | `key` | string | Dependency key, its path under the hopspace's `deps/`: `<lockfile hash>/<deps dir>`, or `<deps dir>.<lockfile hash>` for an install an earlier release made; for a store an earlier release left under the data home, its path there (`<name>/deps`); for a compose override cache, its path under the cache directory (`<org>/<repo>/...`) |
 | `size` | integer | Size in bytes |
 | `last_used` | string | When a worktree last used it (RFC 3339, UTC); empty when unknown |

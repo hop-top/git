@@ -171,7 +171,7 @@ exits 0 without prompting.
 /usr/bin/git hop env generate --json  # {branch, path, generated, env_file, override, ports}
 /usr/bin/git hop env gc --dry-run     # list orphaned deps + disk to reclaim
 /usr/bin/git hop env gc --no-prompt   # delete orphaned deps, no prompt (--force equivalent)
-/usr/bin/git hop env gc --dry-run --json  # [{action, key, size, last_used, path}]
+/usr/bin/git hop env gc --dry-run --json  # [{action, key, size, last_used, path}]; action kept = in use by a running install
 ```
 
 ---
@@ -240,7 +240,7 @@ Structured output rules:
 
 ## Result Shapes
 
-Result schema 1.14 (MINOR = fields or enum values added, MAJOR = renamed or
+Result schema 1.15 (MINOR = fields or enum values added, MAJOR = renamed or
 removed). Columns = `csv`, `text`, `--porcelain` order; other fields are
 json/yaml only.
 

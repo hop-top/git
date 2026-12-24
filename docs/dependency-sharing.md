@@ -25,7 +25,9 @@ clone keeps it in the data home, so that is `$GIT_HOP_DATA_HOME/<org>/<repo>/dep
 │   ├── abc123/node_modules.git-hop.json  # Entries the install was made with
 │   ├── def456/node_modules/    # Different lockfile version
 │   ├── 789ghi/vendor/          # Hash of composer.lock
-│   └── .registry.json          # Tracks which branches use which deps
+│   ├── .registry.json          # Tracks which branches use which deps
+│   ├── .installing/            # Records of unfinished installs
+│   └── .locks/                 # See Concurrent runs
 └── hop.json
 ```
 
@@ -336,6 +338,63 @@ When you create or switch to a branch, git-hop automatically:
    in the worktree (see [Installs that stay in the worktree](#installs-that-stay-in-the-worktree))
 
 No manual intervention required!
+
+### Concurrent runs
+
+One run at a time installs into a worktree's dependency directory. It holds
+a lock from before it reads the directory until the install is in the store
+and linked. Other worktrees, and other package managers in the same
+worktree, install in parallel.
+
+A second run that needs a locked directory prints what it is waiting for and
+waits up to 10 seconds. If the first run is still going, it leaves those
+dependencies to it and goes on:
+
+| Command | While another run installs |
+|---------|----------------------------|
+| `git hop add` | Waits, warns which managers it left, finishes the add. Does not report the dependencies installed or publish `deps.installed` |
+| `git hop env start` | Waits, warns, starts the environment without reporting the dependencies ready. They may be incomplete until the other run ends |
+| `git hop doctor` | Does not wait. Warns that an install is running; exit status 0 |
+| `git hop doctor --fix` | Waits before repairing. Still locked: leaves it. A broken one left this way is not fixed (exit status 1); a warning stays a warning |
+| `git hop env gc` | Does not wait for installs. Keeps the shared installs they are making or linking and lists them as `kept` |
+
+When `doctor` could not check or repair a directory for a lock, its last
+line says how many and why, and it does not call the installation healthy.
+`--fix` does not count a repair that another run made while it waited.
+
+A lock that cannot be checked, such as a lock file another user left that
+you may not open, leaves that one directory alone: `add`, `env start` and
+`doctor --fix` warn and go on with the rest. `doctor` says it cannot check
+it, and `doctor --fix` and its `--dry-run` exit 1. Remove the file named in
+the warning once no run is using it.
+
+While `env gc` removes installs, a run setting up dependencies waits for it
+the same way. An `env gc` that cannot get the store keeps every orphaned
+install, and one that cannot tell whether an install is in use, such as
+another user's lock it may not open, keeps that one and says why.
+
+A run that waited reads the lockfile again, so it installs what is there
+now.
+
+The locks are operating-system file locks in `<hopspace>/deps/.locks/`. A
+run that is killed holds nothing; its install stays recorded as unfinished.
+A package manager that outlives a killed git-hop is not covered: stop it
+before running git-hop again.
+
+On a filesystem without file locks, as some NFS, SMB and FUSE mounts are,
+dependency installs warn once and go on without these locks: do not run two
+commands on the repository at the same time. Other parts of git-hop that
+lock their files, such as `add` recording the new branch in `hop.json`,
+still fail there.
+
+The locks do not cover two cases:
+
+- Two worktrees installing the same lockfile for the first time each install
+  and each replace the shared install. If the first of them fails after the
+  other has succeeded, its cleanup can delete the install the other worktree
+  already links.
+- `.registry.json` is not locked. Runs saving it at once can lose whole
+  entries, and a run can read a half-written file and fail to parse it.
 
 ## Custom Package Managers
 

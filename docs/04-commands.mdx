@@ -508,6 +508,9 @@ git hop env gc [flags]
 
 **What it does:**
 - Scans all worktrees to identify orphaned dependencies
+- Keeps an install another git-hop run is installing or linking, listed as
+  `kept` in structured output (see
+  [Concurrent runs](dependency-sharing.md#concurrent-runs))
 - Shows dependency info including last used time and size
 - Also lists the cached compose overrides
   (`$XDG_CACHE_HOME/git-hop/<org>/<repo>/...`) that no worktree of any hub
@@ -1308,6 +1311,12 @@ Like `git fsck`: 0 when healthy or only warnings were found, 1 when an
 issue was reported and not fixed. With `--fix`, 0 only if every issue was
 fixed; `--fix --dry-run` exits 0 only if every issue would be. The report
 is printed either way.
+
+A dependency directory another git-hop run is installing into is a
+warning, and the summary's last line says it was not checked. A broken one
+that `--fix` had to leave to such a run is not fixed, so the status is 1. A directory whose
+lock cannot be checked also makes `--fix` and `--fix --dry-run` exit 1
+(see [Concurrent runs](dependency-sharing.md#concurrent-runs)).
 
 ### Auto-fix
 

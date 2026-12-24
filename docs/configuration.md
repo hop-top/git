@@ -505,6 +505,7 @@ there, including code checked out there earlier for review.
   source is on another volume, or the new worktree is on another volume
   than the repository's git directory;
 - a build is running in the source;
+- the filesystem has no file locks, so a build there cannot be seen;
 - a build started in the source after the new worktree was checked out,
   before or during the clone, which would make Cargo keep its output for
   different sources;
