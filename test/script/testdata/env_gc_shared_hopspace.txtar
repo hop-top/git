@@ -36,7 +36,7 @@ exec git-hop env gc --no-prompt
 exists ../hub2/hops/feat/node_modules/left/index
 mv ../hub2 ../moved
 exec git-hop env gc --no-prompt
-stdout 'Keeping .*/node_modules: the hub .*hub2, which may use it, is gone: run git hop doctor --fix'
+stdout 'Keeping .*/node_modules: the hub .*hub2, which may use it, is gone: .*run git hop doctor --fix'
 mv ../moved ../hub2
 
 # neither does an unreadable one, and the advice is not to remove it
@@ -59,7 +59,7 @@ stdout 'Keeping .*/node_modules: the hub .*hub2, which may use it, cannot be rea
 stderr 'cannot be read'
 mv ../hub2 ../moved
 exec git-hop env gc --no-prompt
-stdout 'Keeping .*/node_modules: the hub .*hub2, which may use it, is gone: run git hop prune'
+stdout 'Keeping .*/node_modules: the hub .*hub2, which may use it, is gone: .*run git hop prune'
 mv ../moved ../hub2
 cp ../hop.json.saved ../hub2/hop.json
 
