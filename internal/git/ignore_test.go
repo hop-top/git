@@ -316,14 +316,14 @@ func TestScratchRepo_NameTaken(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.dir, ".gitignore"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.writeRules([]RuleFile{{Content: "y"}}, nil, nil)
+	_, err := s.writeRules(context.Background(), []RuleFile{{Content: "y"}}, nil, nil)
 	refused("rule file", err)
 
 	s = fresh()
 	if err := os.Mkdir(filepath.Join(s.dir, "f"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = s.layOut(rulePaths("f"), make([]RuleMatch, 1))
+	_, _, err = s.layOut(context.Background(), rulePaths("f"), make([]RuleMatch, 1))
 	refused("file where a folder is", err)
 
 	// One name written two ways is one folder.
@@ -384,5 +384,23 @@ func TestMatchRules_RefusesRelativeTemporaryFolderInWorktree(t *testing.T) {
 	_, err := matched(dir, [][]RuleFile{{{Content: "a"}}}, rulePaths("a"))
 	if err == nil || !strings.Contains(err.Error(), "set TMPDIR") {
 		t.Errorf("err = %v, want a refusal", err)
+	}
+}
+
+// The loops between the git calls end with the context, and say why.
+func TestScratchRepo_Cancelled(t *testing.T) {
+	why := errors.New("why")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(why)
+	s := &scratchRepo{dir: t.TempDir(), folders: map[string]bool{}}
+	paths := []RulePath{{Path: "d", IsDir: true}}
+	if _, _, err := s.layOut(ctx, paths, make([]RuleMatch, 1)); !errors.Is(err, why) {
+		t.Errorf("layOut: err = %v", err)
+	}
+	if _, err := s.writeRules(ctx, []RuleFile{{Content: "y"}}, paths, make([]RuleMatch, 1)); !errors.Is(err, why) {
+		t.Errorf("writeRules: err = %v", err)
+	}
+	if left, err := os.ReadDir(s.dir); err != nil || len(left) != 0 {
+		t.Errorf("made %v, %v", left, err)
 	}
 }

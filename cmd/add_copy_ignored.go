@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/afero"
 	"github.com/spf13/cobra"
@@ -145,11 +144,9 @@ func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath,
 	})
 	var interrupted *services.Interrupted
 	if errors.As(err, &interrupted) {
-		// End as the signal would have; nothing is left behind.
-		if s, ok := interrupted.Signal.(syscall.Signal); ok {
-			os.Exit(128 + int(s))
-		}
-		os.Exit(1)
+		// End as the signal would have. Nothing of the copy is left; the
+		// next add of the branch finishes the worktree.
+		os.Exit(services.SignalExitCode(interrupted.Signal))
 	}
 	if err != nil {
 		output.Warn("could not copy ignored files: %v", err)

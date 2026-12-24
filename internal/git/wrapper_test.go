@@ -1,7 +1,10 @@
 package git
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -453,5 +456,29 @@ func TestGetStatus_PorcelainPrefixes(t *testing.T) {
 			assert.Equal(t, tc.wantClean, s.Clean, "Clean")
 			assert.Len(t, s.Files, tc.wantFiles, "Files count")
 		})
+	}
+}
+
+// oldGit is a git before 2.33, which has no `worktree add --reason`.
+type oldGit struct{ calls [][]string }
+
+func (o *oldGit) Run(cmd string, args ...string) (string, error) { return o.RunInDir("", cmd, args...) }
+
+func (o *oldGit) RunInDir(_, _ string, args ...string) (string, error) {
+	o.calls = append(o.calls, args)
+	if slices.Contains(args, "--reason") {
+		return "", errors.New("git command failed: exit status 129 (stderr: error: unknown option `reason')")
+	}
+	return "", nil
+}
+
+func TestWorktreeAdd_LockWhereGitCan(t *testing.T) {
+	old := &oldGit{}
+	if err := WorktreeAdd(old, "why", "/hub", "/x", "b"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"worktree", "add", "--lock", "--reason", "why", "/x", "b"}, {"worktree", "add", "/x", "b"}}
+	if !reflect.DeepEqual(old.calls, want) {
+		t.Errorf("calls = %q", old.calls)
 	}
 }

@@ -3,8 +3,13 @@
 package services_test
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 	"syscall"
 	"testing"
 	"time"
@@ -28,4 +33,48 @@ func TestInterruptible_CancelsAndReportsTheSignal(t *testing.T) {
 		assert.Equal(t, sig, got)
 	}
 	assert.Nil(t, services.Interruptible(func(context.Context) {}))
+}
+
+// A second signal ends the process while fn is still cleaning up; the first
+// one coming twice, as it does through git, does not. This test is run again
+// as the process to signal: its fn cleans up until a while after the second
+// signal has come.
+func TestInterruptible_SecondSignal(t *testing.T) {
+	if os.Getenv("INTERRUPTIBLE_CHILD") != "" {
+		seen := make(chan os.Signal, 2)
+		signal.Notify(seen, os.Interrupt)
+		services.Interruptible(func(ctx context.Context) {
+			fmt.Println("ready")
+			<-ctx.Done()
+			<-seen
+			fmt.Println("cleaning")
+			<-seen
+			time.Sleep(200 * time.Millisecond)
+		})
+		os.Exit(7)
+	}
+	for _, tc := range []struct {
+		name string
+		wait time.Duration
+		want int
+	}{
+		{"the same one again", 0, 7},
+		{"a second one", services.RepeatedSignal + 200*time.Millisecond, 130},
+	} {
+		c := exec.Command(os.Args[0], "-test.run=^TestInterruptible_SecondSignal$")
+		c.Env = append(os.Environ(), "INTERRUPTIBLE_CHILD=1")
+		out, err := c.StdoutPipe()
+		assert.NoError(t, err)
+		assert.NoError(t, c.Start())
+		for lines := bufio.NewScanner(out); lines.Scan(); {
+			if lines.Text() == "cleaning" {
+				time.Sleep(tc.wait)
+			}
+			assert.NoError(t, c.Process.Signal(os.Interrupt))
+		}
+		var exit *exec.ExitError
+		if assert.True(t, errors.As(c.Wait(), &exit), tc.name) {
+			assert.Equal(t, tc.want, exit.ExitCode(), tc.name)
+		}
+	}
 }

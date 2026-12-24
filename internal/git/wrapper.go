@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -53,6 +54,8 @@ type GitInterface interface {
 // Git wraps git command execution
 type Git struct {
 	Runner CommandRunner
+	// worktreeLock: see LockingWorktrees.
+	worktreeLock string
 }
 
 // CommandRunner interface for mocking
@@ -148,12 +151,35 @@ func (g *Git) CloneBare(uri, path string) error {
 	return err
 }
 
+// LockingWorktrees returns a copy of g whose CreateWorktree leaves the
+// worktree locked with reason, from before its checkout on.
+func (g *Git) LockingWorktrees(reason string) GitInterface {
+	locking := *g
+	locking.worktreeLock = reason
+	return &locking
+}
+
+// WorktreeAdd runs `git worktree add` with args in dir, locking the worktree
+// with reason unless it is empty or git, before 2.33, cannot.
+func WorktreeAdd(r CommandRunner, reason, dir string, args ...string) error {
+	add := []string{"worktree", "add"}
+	if reason != "" {
+		_, err := r.RunInDir(dir, "git", slices.Concat(add, []string{"--lock", "--reason", reason}, args)...)
+		// 129 is a usage error.
+		if err == nil || !strings.Contains(err.Error(), "exit status 129") {
+			return err
+		}
+	}
+	_, err := r.RunInDir(dir, "git", append(add, args...)...)
+	return err
+}
+
 // CreateWorktree creates a new worktree.
 // If the branch exists and forceCreate is false, it links the existing branch.
 // If the branch doesn't exist or forceCreate is true, it creates a new branch from base (or HEAD if base is empty).
 // If trackBranch is specified, the new branch will track it (e.g., "origin/main").
 func (g *Git) CreateWorktree(hopspacePath, branch, path, base string, forceCreate bool, trackBranch string) error {
-	args := []string{"worktree", "add"}
+	var args []string
 
 	if forceCreate {
 		// Force create a new branch
@@ -166,7 +192,7 @@ func (g *Git) CreateWorktree(hopspacePath, branch, path, base string, forceCreat
 		args = append(args, path, branch)
 	}
 
-	_, err := g.Runner.RunInDir(hopspacePath, "git", args...)
+	err := WorktreeAdd(g.Runner, g.worktreeLock, hopspacePath, args...)
 
 	// If linking failed because branch doesn't exist, try creating it
 	if err != nil && !forceCreate {
@@ -179,14 +205,14 @@ func (g *Git) CreateWorktree(hopspacePath, branch, path, base string, forceCreat
 			// set, it IS the start-point and supersedes base. Appending
 			// both --track and a separate <commit-ish> yields "too many
 			// positionals" → exit 129.
-			args = []string{"worktree", "add", "-b", branch, path}
+			args = []string{"-b", branch, path}
 			switch {
 			case trackBranch != "":
 				args = append(args, "--track", trackBranch)
 			case base != "":
 				args = append(args, base)
 			}
-			_, err = g.Runner.RunInDir(hopspacePath, "git", args...)
+			err = WorktreeAdd(g.Runner, g.worktreeLock, hopspacePath, args...)
 		}
 		// If branch exists but worktree add failed, the original error stands
 	}
