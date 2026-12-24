@@ -1,0 +1,46 @@
+# Removing one of two --global hubs of a repository keeps the hopspace they
+# share, the store the other's worktrees link into included, when state.json
+# no longer records the other: the hopspace does. The last hub takes it.
+
+[!unix] skip
+chmod 755 bin/npm
+env PATH=$WORK/bin:$PATH
+
+exec git init -b main src
+cd src
+exec git commit --allow-empty -m init
+exec git checkout -b feat
+cp $WORK/package.json package.json
+cp $WORK/package.json package-lock.json
+exec git add .
+exec git commit -m deps
+exec git checkout main
+cd ..
+exec git clone --bare src origin.git
+exec git-hop --global file://$WORK/origin.git hub1
+exec git-hop --global file://$WORK/origin.git hub2
+cd hub2
+exec git-hop add feat
+cd ..
+exists hub2/hops/feat/node_modules/left/index
+
+mv $WORK/.local/state/git-hop/state.json state.json.saved
+exec git-hop remove --dry-run --no-prompt $WORK/hub1
+stdout 'Would keep hopspace data at .*: still used by .*hub2'
+exec git-hop remove --no-prompt $WORK/hub1
+stdout 'Keeping hopspace data at .*: still used by .*hub2'
+! exists hub1
+exists hub2/hops/feat/node_modules/left/index
+
+exec git-hop remove --dry-run --no-prompt $WORK/hub2
+stdout 'Would remove hopspace data at '
+exec git-hop remove --no-prompt $WORK/hub2
+stdout 'Cleaning up hopspace data'
+! exists hub2
+
+-- bin/npm --
+#!/bin/sh
+mkdir -p node_modules/left
+echo x > node_modules/left/index
+-- package.json --
+{}

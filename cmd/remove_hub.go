@@ -1,8 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -117,7 +120,7 @@ func removeHub(fs afero.Fs, hubPath string, deleteVolumes bool) []removeRecord {
 		if _, err := services.DropHubEnvEntries(fs, d.path, hubPath); err != nil {
 			output.Warn("Failed to update ports and volumes: %v", err)
 		}
-		output.Hint("it is removed along with the last hub that uses it")
+		output.Hint("%s", d.hint())
 		recs = append(recs, rec)
 	}
 	hintKeptVolumes(kept)
@@ -168,7 +171,7 @@ func keepOrDeleteHubVolumes(fs afero.Fs, rec removeRecord, hopspacePath, hubPath
 // share it. A failure is a warning: the hub is gone either way, and
 // doctor reports records whose hub no longer exists.
 func dropHubHopspaceRecords(fs afero.Fs, d dataHomeHopspace, hubPath string) {
-	if !d.ofHub {
+	if !d.ofHub || d.recordsUnread {
 		return
 	}
 	hs, err := hop.LoadHopspace(fs, d.path)
@@ -230,8 +233,14 @@ func stateRemoval(repoID, hubPath string, otherHubs bool) string {
 type dataHomeHopspace struct {
 	path   string
 	exists bool
-	// usedBy lists the other hubs state records that still use it.
+	// usedBy lists the other hubs known to use it.
 	usedBy []string
+	// doubt says why another hub may use it, when none is known to: it
+	// is kept then too.
+	doubt string
+	// recordsUnread is set when its hop.json could not be read, so there
+	// are no records to drop.
+	recordsUnread bool
 	// stateErr is set when state could not be read: which hubs use the
 	// hopspace is then unknown, and it is kept.
 	stateErr error
@@ -241,9 +250,9 @@ type dataHomeHopspace struct {
 }
 
 // remove reports whether the hopspace goes with the hub: it is there and
-// no other hub is known to use it.
+// no other hub uses it or may.
 func (d dataHomeHopspace) remove() bool {
-	return d.exists && d.stateErr == nil && len(d.usedBy) == 0
+	return d.exists && d.stateErr == nil && len(d.usedBy) == 0 && d.doubt == ""
 }
 
 // reason says why the hopspace is kept, or why it goes.
@@ -253,9 +262,19 @@ func (d dataHomeHopspace) reason() string {
 		return fmt.Sprintf("cannot tell whether another hub uses it (%v)", d.stateErr)
 	case len(d.usedBy) > 0:
 		return "still used by " + strings.Join(d.usedBy, ", ")
+	case d.doubt != "":
+		return d.doubt
 	default:
 		return "no other hub uses it"
 	}
+}
+
+// hint says what becomes of a kept hopspace.
+func (d dataHomeHopspace) hint() string {
+	if d.stateErr == nil && len(d.usedBy) == 0 {
+		return "delete it by hand once no worktree links into it"
+	}
+	return "it is removed along with the last hub that uses it"
 }
 
 // record is the hopspace's remove record: removed, or kept and why.
@@ -278,18 +297,79 @@ func dataHomeHopspaceFor(fs afero.Fs, st *state.State, stErr error, hub *hop.Hub
 	if !d.exists || stErr != nil {
 		return d
 	}
-	for _, repo := range st.Repositories {
-		for _, h := range repo.Hubs {
-			if h == nil || state.SamePath(h.Path, hubPath) {
-				continue
+	everyHub := func(*state.RepositoryState, *state.HubState) bool { return true }
+	hubs, records, err := hopspaceHubs(fs, st, path, hubPath, everyHub)
+	switch {
+	case err == nil:
+	case !errors.Is(err, os.ErrNotExist):
+		d.recordsUnread = true
+		d.mayBeUsed("cannot tell whether another hub uses it (cannot read %s: %v)", hopspaceRecordsPath(path), err)
+	case d.ofHub:
+		// The hub removed uses it, so it had records: they are lost.
+		d.recordsUnread = true
+		d.mayBeUsed("cannot tell whether another hub uses it (%s is missing)", hopspaceRecordsPath(path))
+	}
+	for _, h := range hubs {
+		if h.recorded != nil {
+			if hubUsesHopspace(fs, h.repo, h.recorded, path) {
+				d.usedBy = append(d.usedBy, h.path)
 			}
-			if hubUsesHopspace(fs, repo, h, path) {
-				d.usedBy = append(d.usedBy, h.Path)
-			}
+			continue
 		}
+		// Only the hopspace records it: state has lost it, and it may
+		// have been moved rather than deleted.
+		if _, err := fs.Stat(h.path); errors.Is(err, os.ErrNotExist) {
+			d.mayBeUsed("the hub %s, which may use it, is gone", h.path)
+			continue
+		}
+		other, err := hop.LoadHub(fs, h.path)
+		if err != nil {
+			d.mayBeUsed("the hub %s, which may use it, cannot be read (%v)", h.path, err)
+			continue
+		}
+		if state.SamePath(hop.ResolveHopspacePath(h.path, other.Config.Repo), path) {
+			d.usedBy = append(d.usedBy, h.path)
+		}
+	}
+	if wt := unownedWorktree(fs, records, hub, hubPath, hubs); wt != "" {
+		d.mayBeUsed("the worktree %s, recorded in it without its hub, may use it", wt)
 	}
 	sort.Strings(d.usedBy)
 	return d
+}
+
+// mayBeUsed keeps the first reason found to doubt that no hub uses d.
+func (d *dataHomeHopspace) mayBeUsed(format string, args ...any) {
+	if d.doubt == "" {
+		d.doubt = fmt.Sprintf(format, args...)
+	}
+}
+
+// unownedWorktree returns the first worktree on disk that records name
+// without a hub, as earlier releases wrote them, and that is neither one
+// of the hub removed (at hubPath) nor inside one of hubs, or "".
+func unownedWorktree(fs afero.Fs, records []config.HopspaceBranch, hub *hop.Hub, hubPath string, hubs []hopspaceHub) string {
+	own := make([]string, 0, len(hub.Config.Branches))
+	for _, b := range hub.Config.Branches {
+		own = append(own, config.ResolveWorktreePath(b.Path, hubPath))
+	}
+	dirs := []string{hubPath}
+	for _, h := range hubs {
+		dirs = append(dirs, h.path)
+	}
+	for _, rec := range records {
+		if rec.Hub != "" || !filepath.IsAbs(rec.Path) || containsPath(own, rec.Path) {
+			continue
+		}
+		at := state.ResolvePath(rec.Path)
+		if slices.ContainsFunc(dirs, func(dir string) bool { return isWithinPath(at, state.ResolvePath(dir)) }) {
+			continue
+		}
+		if _, err := fs.Stat(rec.Path); !errors.Is(err, os.ErrNotExist) {
+			return rec.Path
+		}
+	}
+	return ""
 }
 
 // hubUsesHopspace reports whether the recorded hub h uses the hopspace
@@ -298,7 +378,7 @@ func dataHomeHopspaceFor(fs afero.Fs, st *state.State, stErr error, hub *hop.Hub
 // read falls back on the mode state recorded for it, so a hub that may
 // still be repaired keeps its hopspace.
 func hubUsesHopspace(fs afero.Fs, repo *state.RepositoryState, h *state.HubState, path string) bool {
-	if exists, _ := afero.DirExists(fs, h.Path); !exists {
+	if _, err := fs.Stat(h.Path); errors.Is(err, os.ErrNotExist) {
 		return false
 	}
 	if other, err := hop.LoadHub(fs, h.Path); err == nil {
