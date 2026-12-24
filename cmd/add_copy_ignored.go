@@ -166,6 +166,8 @@ func runCopyIgnored(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hopspacePath,
 			output.Debug("skipped %s (already present in the new worktree)", s.Path)
 		case services.SkipMarked:
 			output.Debug("skipped %s (ignore rule marked %s)", s.Path, services.IgnoredCopyMarker)
+		case services.SkipVenv:
+			output.Debug("skipped %s (%s)", s.Path, skipDescription(s))
 		case services.SkipExcludedDefault, services.SkipExcludedConfig:
 			output.Debug("skipped %s (%s)", s.Path, skipDescription(s))
 		}
@@ -193,6 +195,8 @@ func skipDescription(s services.IgnoredSkip) string {
 		return "already present in the new worktree"
 	case services.SkipMarked:
 		return "ignore rule marked " + services.IgnoredCopyMarker
+	case services.SkipVenv:
+		return "virtual environment, which holds absolute paths"
 	case services.SkipExcludedDefault:
 		return "built-in default exclusion; opt back in with '!" + s.Path + "' in " + config.KeyAddCopyIgnoredExclude
 	case services.SkipExcludedConfig:

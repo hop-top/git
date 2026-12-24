@@ -73,6 +73,9 @@ const (
 	// SkipExcludedConfig marks a path matched by a
 	// hop.add.copyIgnoredExclude pattern.
 	SkipExcludedConfig SkipReason = "excluded-config"
+	// SkipVenv marks a Python virtual environment: it holds absolute
+	// paths, so a copy would still point into the source worktree.
+	SkipVenv SkipReason = "virtual-environment"
 )
 
 // IgnoredSkip is a single skipped entry plus the reason and, for size
@@ -283,6 +286,11 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 			continue
 		}
 
+		if info.IsDir() && isVenv(fs, srcPath) {
+			res.Skipped = append(res.Skipped, IgnoredSkip{Path: rel, Reason: SkipVenv})
+			continue
+		}
+
 		size, err := entrySize(fs, srcPath, info, maxBytes)
 		if err != nil {
 			res.Warnings = append(res.Warnings,
@@ -395,6 +403,8 @@ func copyIgnoredDir(fs afero.Fs, src, dst, rel string, perm os.FileMode, exclude
 			if err := copySymlink(fs, srcPath, dstPath); err != nil {
 				return err
 			}
+		case info.IsDir() && isVenv(fs, srcPath):
+			// Left out, as at the top (SkipVenv).
 		case info.IsDir():
 			if err := copyIgnoredDir(fs, srcPath, dstPath, childRel, info.Mode().Perm(), excluder); err != nil {
 				return err
