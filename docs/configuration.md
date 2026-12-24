@@ -1011,6 +1011,16 @@ The lock file exists only while a change is being written; the lock
 belongs to the process holding it and goes away when that process exits.
 A command that waits more than 30 seconds for the lock fails.
 
+The same holds for the repository's git config, which adding a branch with
+an upstream, renaming and deleting one all write. git itself fails at once,
+or nearly, when another command is writing it, so git-hop's commands take
+turns under `git-hop-config.lock` in the git directory, for one git command
+at a time: never during a checkout or a hook, so parallel adds still check
+out side by side. Other programs do not know this lock. When git cannot
+lock the config because of them, git-hop retries for 10 seconds, then fails
+naming `config.lock`, which it never deletes; see
+[Error Recovery](error-recovery.md#config-lock-left-behind).
+
 ### Schema
 
 ```json

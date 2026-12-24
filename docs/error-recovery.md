@@ -168,6 +168,28 @@ worktree twice at the same time.
 pointed at the one removed. Interrupted there, the removal is complete and
 recorded; `git hop add <default-branch>` finishes the new worktree.
 
+### Config Lock Left Behind
+
+**What happened:** git locks a repository's config by creating `config.lock`
+beside it. A git command that dies can leave the file, and every later write
+of the config fails.
+
+**Symptoms:**
+```bash
+$ git hop add feature-x
+fatal: Failed to create worktree: failed to create worktree: could not lock config file /path/to/hub/config: /path/to/hub/config.lock stayed for 10s
+hint: another git command is writing the config, or one died; once none is, delete '/path/to/hub/config.lock'
+```
+
+**Resolution:** make sure no git command is still running on the repository,
+delete the file the hint names, and run the command again. git-hop does not
+delete it: it cannot tell a dead writer from a slow one.
+
+`git hop add` leaves no branch behind when it fails this way. `git hop move`
+renames nothing when the lock is there as it starts. `git hop remove` and
+`git hop merge` still delete the branch, and git keeps its `branch.<name>.*`
+settings in the config.
+
 ### Config Mismatches
 
 **What happened:** The hub and hopspace configurations have diverged.
