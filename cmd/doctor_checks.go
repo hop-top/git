@@ -307,6 +307,22 @@ func fixDependencies(depsManager *services.DepsManager, issues []services.Issue,
 		return
 	}
 	if !opts.mutating() {
+		// A preview must give the verdict the real run will.
+		issues = slices.DeleteFunc(issues, func(i services.Issue) bool {
+			tool, unrepairable := depsManager.Unrepairable(i)
+			if unrepairable {
+				i.Tool = tool
+				output.Error("[dry-run] Cannot fix %s: %s: %s not found in PATH", i.Branch, i.PM.DepsDir, tool)
+				recordUnfixed(i, r)
+				if i.Type == services.IssueLocalFolder {
+					reclaimable -= i.Size
+				}
+			}
+			return unrepairable
+		})
+		if len(issues) == 0 {
+			return
+		}
 		output.Info("\n[dry-run] Would fix %d dependency issue(s)", len(issues))
 		if reclaimable > 0 {
 			output.Info("[dry-run] Would reclaim %.1fMB", float64(reclaimable)/1024/1024)
@@ -322,6 +338,9 @@ func fixDependencies(depsManager *services.DepsManager, issues []services.Issue,
 		return
 	}
 	for _, unfixed := range depsManager.Unfixed() {
+		// doctor counts an issue resolved by any repair of its branch,
+		// unless one failed.
+		recordUnfixed(unfixed, r)
 		i := slices.IndexFunc(issues, func(i services.Issue) bool {
 			return i.WorktreePath == unfixed.WorktreePath && i.PM.Name == unfixed.PM.Name
 		})
@@ -341,6 +360,15 @@ func fixDependencies(depsManager *services.DepsManager, issues []services.Issue,
 	if reclaimable > 0 {
 		output.Info("Reclaimed %.1fMB", float64(reclaimable)/1024/1024)
 	}
+}
+
+// recordUnfixed records a repair that cannot be made for want of a program.
+func recordUnfixed(issue services.Issue, r *doctorReport) {
+	tool := issue.Tool
+	if tool == "" {
+		tool = "a program it needs"
+	}
+	r.failed(doctorCheckDependencies, issue.Branch, "repair %s: %s not found in PATH", issue.PM.DepsDir, tool)
 }
 
 // recordDependencyFixes records one repair per dependency issue fixed (or,

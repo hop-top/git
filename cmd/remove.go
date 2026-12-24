@@ -535,6 +535,8 @@ func removeBranchWorktreeOpts(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hub
 		output.Warn("Failed to update ports and volumes: %v", err)
 	}
 
+	services.DropInstallRecords(fs, hop.ResolveHopspacePath(hubPath, hub.Config.Repo), worktreePath)
+
 	// Remove branch from hub config so it no longer appears in status
 	if err := hub.RemoveBranch(branch); err != nil {
 		output.Warn("Failed to update hub config: %v", err)

@@ -622,6 +622,7 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 		// A missing program stops this repair only.
 		if errors.Is(err, ErrBinaryNotFound) {
 			output.Warn("%s: %s not repaired: %v", issue.Branch, issue.PM.DepsDir, err)
+			issue.Tool, _ = resolvedPM.missingTool(issue.WorktreePath)
 			m.unfixed = append(m.unfixed, issue)
 			continue
 		}

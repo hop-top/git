@@ -165,7 +165,7 @@ func (m *DepsManager) auditSuperseded(branch, worktreePath string, pm PackageMan
 	depsDir := filepath.Join(worktreePath, pm.DepsDir)
 	target, isLink := readSymlink(m.fs, depsDir)
 	if isLink {
-		if !isBelow(target, DepsStorePath(m.RepoPath)) {
+		if !m.inStore(target) {
 			return Issue{}, false
 		}
 	} else {

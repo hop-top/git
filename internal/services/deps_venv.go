@@ -39,14 +39,20 @@ func (m *DepsManager) userEnvironment(depsDir string, pm PackageManager) bool {
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(filepath.Dir(depsDir), target)
 		}
-		legacy := legacyDepsStorePath(m.RepoPath)
-		return !pointsInto(target, DepsStorePath(m.RepoPath)) && (legacy == "" || !pointsInto(target, legacy))
+		return !m.inStore(target)
 	}
 	if _, marked := readLocalMarker(m.fs, depsDir); marked || m.pending(depsDir) {
 		return false
 	}
 	_, linked := m.entryLinksInstall(depsDir, pm)
 	return !linked
+}
+
+// inStore reports whether target is in this hopspace's store, or in the
+// one earlier releases used (legacyDepsStorePath).
+func (m *DepsManager) inStore(target string) bool {
+	legacy := legacyDepsStorePath(m.RepoPath)
+	return pointsInto(target, DepsStorePath(m.RepoPath)) || (legacy != "" && pointsInto(target, legacy))
 }
 
 // pythonCommands are the interpreters a virtual environment is made with,
@@ -197,7 +203,7 @@ func (pm *PackageManager) missingTool(worktreePath string) (string, bool) {
 		return err == nil
 	}
 	if pm.Name == "pip" {
-		if isVenv(afero.NewOsFs(), filepath.Join(worktreePath, pm.DepsDir)) || slices.ContainsFunc(pythonCommands, found) {
+		if ownVenv(filepath.Join(worktreePath, pm.DepsDir)) || slices.ContainsFunc(pythonCommands, found) {
 			return "", false
 		}
 		return pythonCommands[0], true
@@ -207,6 +213,18 @@ func (pm *PackageManager) missingTool(worktreePath string) (string, bool) {
 		return "", false
 	}
 	return pm.InstallCmd[0], true
+}
+
+// ownVenv reports whether dir is a virtual environment of the worktree
+// itself, which an install updates with its own pip. Links into the store
+// go before an install, so what they show does not count.
+func ownVenv(dir string) bool {
+	for _, path := range []string{dir, filepath.Join(dir, venvConfigFile)} {
+		if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // missingBinary names the program a Python manager needs when it is not in

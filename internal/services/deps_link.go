@@ -43,20 +43,9 @@ func (m *DepsManager) linkDeps(worktreePath, branch string, pm PackageManager, h
 		return nil
 	}
 
-	// An install missing entries it was made with (emptied through a
-	// worktree's link, or crashed mid-install) is treated as missing and
-	// reinstalled, which repairs every worktree linked to it. One that
-	// must not be shared is never linked again.
-	shareable, err := m.installIntact(depsPath)
+	shareable, err := m.shareableInstall(depsPath)
 	if err != nil {
-		return fmt.Errorf("failed to check deps existence: %w", err)
-	}
-	if shareable {
-		reason, err := m.storeLocalReason(depsPath)
-		if err != nil {
-			return fmt.Errorf("failed to check %s for links: %w", depsPath, err)
-		}
-		shareable = reason == ""
+		return err
 	}
 
 	if shareable {
@@ -93,6 +82,39 @@ func (m *DepsManager) linkDeps(worktreePath, branch string, pm PackageManager, h
 	}
 	m.Registry.AddUsage(depsKey, branch)
 	return nil
+}
+
+// shareableInstall reports whether the store has an install at depsPath
+// to link to. One missing entries it was made with (emptied through a
+// worktree's link, or crashed mid-install) is treated as missing and
+// reinstalled, which repairs every worktree linked to it. One that must
+// not be shared is never linked again.
+func (m *DepsManager) shareableInstall(depsPath string) (bool, error) {
+	intact, err := m.installIntact(depsPath)
+	if err != nil {
+		return false, fmt.Errorf("failed to check deps existence: %w", err)
+	}
+	if !intact {
+		return false, nil
+	}
+	reason, err := m.storeLocalReason(depsPath)
+	if err != nil {
+		return false, fmt.Errorf("failed to check %s for links: %w", depsPath, err)
+	}
+	return reason == "", nil
+}
+
+// Unrepairable returns the program repairing issue needs and lacks: the
+// repair has to install, and cannot.
+func (m *DepsManager) Unrepairable(issue Issue) (string, bool) {
+	if issue.Type == IssueSupersededLink {
+		return "", false
+	}
+	pm := ResolveInstallCmd(issue.PM, m.HopspaceConfig, issue.Branch)
+	if ok, err := m.shareableInstall(m.getDepsPath(pm.GetDepsKey(issue.ExpectedHash))); err != nil || ok {
+		return "", false
+	}
+	return pm.missingTool(issue.WorktreePath)
 }
 
 // relinkAfterFailure puts back the link linkDeps took down before a step

@@ -1,0 +1,25 @@
+# remove drops the records of unfinished installs in the worktree it removes,
+# so a later worktree at the same path does not inherit them.
+
+exec git init --bare $WORK/org/repo.git
+exec git clone $WORK/org/repo.git $WORK/seed
+cd $WORK/seed
+cp $WORK/README README
+exec git add README
+exec git commit -m 'init'
+exec git push origin main
+cd $WORK
+
+exec git-hop $WORK/org/repo.git hub
+cd $WORK/hub
+exec git-hop add feat/x
+mkdir deps/.installing
+exec sh -c 'echo "$1/hub/hops/feat/x/.venv" > deps/.installing/gone' sh $WORK
+exec sh -c 'echo "$1/hub/hops/main/.venv" > deps/.installing/kept' sh $WORK
+
+exec git-hop remove feat/x
+! exists deps/.installing/gone
+exists deps/.installing/kept
+
+-- README --
+x

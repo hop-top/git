@@ -290,17 +290,27 @@ func writeWheel(t *testing.T, path string) {
 
 // The released layout in a repository that has since moved to uv.
 func TestUV_SupersededPipVenvIsReportedAndRemoved(t *testing.T) {
-	for _, layout := range []string{"per entry", "single link"} {
+	for _, layout := range []string{"per entry", "single link", "legacy store"} {
 		t.Run(layout, func(t *testing.T) {
 			f := newUVFixture(t)
 			files := uvLock("a\n")
 			files["requirements.txt"] = "a\n"
 			wt := f.worktree(t, "one", files)
 			store := filepath.Join(services.DepsStorePath(f.hopspace), "abc123", "venv")
+			if layout == "legacy store" {
+				// Where earlier releases put it: cut from the hub path at
+				// the data home's length.
+				dataHome, err := os.MkdirTemp("", "d")
+				require.NoError(t, err)
+				t.Cleanup(func() { os.RemoveAll(dataHome) })
+				t.Setenv("GIT_HOP_DATA_HOME", dataHome)
+				require.Greater(t, len(f.hopspace), len(dataHome))
+				store = filepath.Join(dataHome, f.hopspace[len(dataHome):], "deps", "venv.abc123")
+			}
 			require.NoError(t, os.MkdirAll(filepath.Join(store, "lib"), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(store, "pyvenv.cfg"), nil, 0o644))
 			venv := filepath.Join(wt, "venv")
-			if layout == "single link" {
+			if layout != "per entry" {
 				require.NoError(t, os.Symlink(store, venv))
 			} else {
 				require.NoError(t, os.MkdirAll(venv, 0o755))
@@ -325,7 +335,10 @@ func TestUV_SupersededPipVenvIsReportedAndRemoved(t *testing.T) {
 			assert.Empty(t, issues)
 			_, _, err = dm.GarbageCollect(worktrees, false)
 			require.NoError(t, err)
-			assert.NoDirExists(t, store)
+			// A legacy store is removed whole, by env gc's own pass.
+			if layout != "legacy store" {
+				assert.NoDirExists(t, store)
+			}
 		})
 	}
 }
@@ -408,4 +421,61 @@ func TestVenv_PipFallsBackWhenPython3CannotMakeAVenv(t *testing.T) {
 	require.NoError(t, f.manager(t, nil, nil).EnsureDeps(wt, "one"))
 
 	assertLocalVenv(t, f.hopspace, wt, "venv")
+}
+
+// A worktree made where another was, with an install left unfinished there,
+// does not inherit its record.
+func TestRecovery_NewWorktreeAtTheSamePathStartsClean(t *testing.T) {
+	f := newUVFixture(t)
+	f.tool(t, "uv", fakeUV+"[ -z \"$FAKE_UV_KILL\" ] || kill -9 $PPID\n")
+	wt := f.worktree(t, "one", uvLock("a\n"))
+	f.interrupted(t, wt, "FAKE_UV_KILL")
+	require.NoError(t, os.RemoveAll(wt))
+	f.worktree(t, "one", uvLock("a\n"))
+	require.NoError(t, os.MkdirAll(filepath.Join(wt, ".venv"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(wt, ".venv", "pyvenv.cfg"), nil, 0o644))
+	require.NoError(t, os.Remove(f.log))
+
+	services.SetUpWorktree(afero.NewOsFs(), docker.New(),
+		services.EnvTarget{Root: wt, HopspacePath: f.hopspace, Branch: "one"}, nil)
+
+	assert.Empty(t, f.calls(t), "the environment there is the user's")
+}
+
+func TestRecovery_DroppingRecordsLeavesOtherWorktrees(t *testing.T) {
+	f := newUVFixture(t)
+	f.tool(t, "uv", fakeUV+"[ -z \"$FAKE_UV_KILL\" ] || kill -9 $PPID\n")
+	one := f.worktree(t, "one", uvLock("a\n"))
+	two := f.worktree(t, "one-more", uvLock("a\n"))
+	f.interrupted(t, one, "FAKE_UV_KILL")
+	f.interrupted(t, two, "FAKE_UV_KILL")
+
+	services.DropInstallRecords(afero.NewOsFs(), f.hopspace, one)
+
+	issues, err := f.manager(t, nil, nil).Audit(map[string]string{"one": one, "one-more": two})
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Equal(t, "one-more", issues[0].Branch)
+}
+
+// A venv linked into the store goes before the new one is made, so its
+// python does not stand in for a missing one.
+func TestMissingTool_StoreVenvCannotBeReplacedWithoutPython(t *testing.T) {
+	f := newPyFixture(t)
+	require.NoError(t, os.Remove(filepath.Join(f.bin, "python3")))
+	t.Setenv("PATH", f.bin)
+	wt := f.worktree(t, "one", requirements("a\n"))
+	store := filepath.Join(services.DepsStorePath(f.hopspace), "abc123", "venv")
+	require.NoError(t, os.MkdirAll(store, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(store, "pyvenv.cfg"), nil, 0o644))
+	require.NoError(t, os.Symlink(store, filepath.Join(wt, "venv")))
+	dm := f.manager(t, nil, nil)
+	issues, err := dm.Audit(map[string]string{"one": wt})
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+
+	tool, unrepairable := dm.Unrepairable(issues[0])
+
+	assert.True(t, unrepairable)
+	assert.Equal(t, "python3", tool)
 }
