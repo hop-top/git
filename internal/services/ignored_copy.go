@@ -9,6 +9,7 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,9 +26,9 @@ import (
 // git.GitInterface satisfies it.
 type StatusRunner interface {
 	RunInDir(dir string, cmd string, args ...string) (string, error)
-	CheckIgnore(dir string, paths []string) ([]git.IgnoreMatch, error)
-	IgnoreFiles(dir string) ([]string, error)
-	PrecomposesUnicode(dir string) (bool, error)
+	MatchRules(ctx context.Context, worktree string, layers [][]git.RuleFile, paths []git.RulePath) ([]git.RuleMatch, error)
+	IgnoreFiles(ctx context.Context, dir string) ([]string, error)
+	PrecomposesUnicode(ctx context.Context, dir string) (bool, error)
 }
 
 // DefaultIgnoredCopyMaxBytes is the per-entry size ceiling. Entries larger
@@ -93,7 +94,15 @@ type IgnoredSkip struct {
 	// Files is set when Path is a folder that was copied without this many
 	// of the files directly in it.
 	Files int
+	// Rules names the marked patterns behind a SkipMarked, as "file:line".
+	Rules []string
 }
+
+// Interrupted is returned by CopyIgnored when a signal arrived while the
+// ignore rules were being checked. Nothing has been copied then.
+type Interrupted struct{ Signal os.Signal }
+
+func (i *Interrupted) Error() string { return "interrupted: " + i.Signal.String() }
 
 // IgnoredCopyOptions configures a CopyIgnored run.
 type IgnoredCopyOptions struct {
@@ -247,24 +256,15 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 		plans = append(plans, plan)
 	}
 
-	var verdicts map[string]SkipReason
-	var verdictErr error
-	if scan.marker || markersPossible(fs, g, srcWorktree, entries) {
-		var paths []string
-		for _, p := range plans {
-			if p.node != nil {
-				paths = p.node.paths(paths)
-			} else {
-				paths = append(paths, p.rel)
-			}
-		}
-		verdicts, verdictErr = markVerdicts(fs, g, srcWorktree, paths)
+	verdicts, sig, verdictErr := checkMarks(fs, g, srcWorktree, entries, scan, plans)
+	if sig != nil {
+		return res, &Interrupted{Signal: sig}
 	}
 
 	for _, p := range plans {
 		// The marker is the reason given over any other.
-		if verdicts[p.rel] == SkipMarked {
-			res.Skipped = append(res.Skipped, IgnoredSkip{Path: p.rel, Reason: SkipMarked})
+		if v := verdicts[p.rel]; v.reason == SkipMarked {
+			res.Skipped = append(res.Skipped, v.skip(p.rel))
 			continue
 		}
 		if p.skip != nil {
@@ -312,12 +312,16 @@ type entryPlan struct {
 	rel     string
 	skip    *IgnoredSkip
 	node    *copyNode
+	isDir   bool
 	venvs   []string // virtual environments inside node, left out
 	warning string
 }
 
 func planIgnoredEntry(scan *treeScan, dstWorktree, rel string, maxBytes int64, depsManaged map[string]bool) *entryPlan {
 	fs, plan := scan.fs, &entryPlan{rel: rel}
+	srcPath := filepath.Join(scan.root, rel)
+	info, statErr := lstat(fs, srcPath)
+	plan.isDir = statErr == nil && info.IsDir()
 	skip := func(reason SkipReason, bytes int64) *entryPlan {
 		plan.skip = &IgnoredSkip{Path: rel, Reason: reason, Bytes: bytes}
 		return plan
@@ -339,11 +343,9 @@ func planIgnoredEntry(scan *treeScan, dstWorktree, rel string, maxBytes int64, d
 		return skip(SkipExists, 0)
 	}
 
-	srcPath := filepath.Join(scan.root, rel)
-	info, err := lstat(fs, srcPath)
-	if err != nil {
+	if statErr != nil {
 		// Raced away between the status call and now, or unreadable.
-		return warn("stat "+rel, err)
+		return warn("stat "+rel, statErr)
 	}
 	// A symlink is copied as a symlink — never followed. Following would
 	// risk pulling in an unbounded tree (or a cycle) through a link that

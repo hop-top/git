@@ -2,15 +2,18 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/spf13/afero"
 	"golang.org/x/text/unicode/norm"
+	"hop.top/git/internal/git"
 )
 
 // IgnoredCopyMarker, placed on a comment line directly above a pattern in
@@ -31,130 +34,251 @@ const IgnoredCopyMarker = "#-hop-#"
 // markerWarningNames caps the paths one warning names.
 const markerWarningNames = 20
 
-// markersPossible reports whether some ignore file that applies to entries,
-// outside them, holds the marker. It errs towards true: a file that cannot
-// be read, or located, might hold it.
-func markersPossible(fs afero.Fs, g StatusRunner, worktreePath string, entries []string) bool {
-	seen := map[string]bool{}
-	for _, rel := range entries {
-		for dir := path.Dir(rel); !seen[dir]; dir = path.Dir(dir) {
-			seen[dir] = true
-			if mayHoldMarker(fs, filepath.Join(worktreePath, dir, ".gitignore")) {
-				return true
-			}
-		}
-	}
-	files, err := g.IgnoreFiles(worktreePath)
-	if err != nil {
-		return true
-	}
-	for _, f := range files {
-		if mayHoldMarker(fs, f) {
-			return true
-		}
-	}
-	return false
+// ignoreSource is an ignore file that holds the marker: the folder its
+// patterns are relative to, and its text.
+type ignoreSource struct {
+	dir     string // slash-separated, empty for the top
+	content string
+	name    string // the file, as skips name it
 }
 
-func mayHoldMarker(fs afero.Fs, file string) bool {
-	data, err := afero.ReadFile(fs, file)
-	if err != nil {
-		return !os.IsNotExist(err)
+// unreadSource is an ignore file that could not be read or located, and the
+// folder it governs.
+type unreadSource struct {
+	dir string
+	err error
+}
+
+func (u unreadSource) governs(rel string) bool {
+	return u.dir == "" || rel == u.dir || strings.HasPrefix(rel, u.dir+"/")
+}
+
+// verdict is why a path is not to be copied.
+type verdict struct {
+	reason SkipReason
+	rule   string // the marked pattern, for SkipMarked
+}
+
+func (v verdict) skip(rel string) IgnoredSkip {
+	s := IgnoredSkip{Path: rel, Reason: v.reason}
+	if v.rule != "" {
+		s.Rules = []string{v.rule}
 	}
-	return strings.Contains(string(data), IgnoredCopyMarker)
+	return s
+}
+
+// markerCheckTimeout bounds the whole check, however many calls it takes. A
+// variable so tests can shorten it.
+var markerCheckTimeout = 30 * time.Second
+
+// checkMarks returns the verdicts on everything the plans would copy, and the
+// first reason any could not be checked. A signal cuts the check short, once
+// what it laid out is removed, and is returned.
+func checkMarks(fs afero.Fs, g StatusRunner, worktreePath string, entries []string, scan *treeScan, plans []*entryPlan) (map[string]verdict, os.Signal, error) {
+	var verdicts map[string]verdict
+	var failure error
+	sig := Interruptible(func(ctx context.Context) {
+		ctx, cancel := context.WithTimeoutCause(ctx, markerCheckTimeout,
+			fmt.Errorf("gave up after %s", markerCheckTimeout))
+		defer cancel()
+		sources, unread := markerSources(ctx, fs, g, worktreePath, entries, scan)
+		if len(sources) == 0 && len(unread) == 0 {
+			return
+		}
+		var paths []git.RulePath
+		for _, p := range plans {
+			if p.node != nil {
+				paths = p.node.paths(paths)
+			} else {
+				paths = append(paths, git.RulePath{Path: p.rel, IsDir: p.isDir})
+			}
+		}
+		verdicts, failure = markVerdicts(ctx, g, worktreePath, sources, unread, paths)
+	})
+	return verdicts, sig, failure
 }
 
 // utf8BOM is the byte order mark as UTF-8.
 var utf8BOM = []byte{0xef, 0xbb, 0xbf}
 
-// markVerdicts says which of paths are not to be copied: SkipMarked for
-// those whose deciding rule carries the marker, SkipUnverified for those git
-// or the ignore file could not answer for. The error is the first reason for
-// the latter.
+// readGitignore is readMarkerSource for a .gitignore of the worktree: a
+// folder of that name is no ignore file to git.
+func readGitignore(fs afero.Fs, file, dir, name string) (ignoreSource, bool, error) {
+	if info, err := fs.Stat(file); err == nil && info.IsDir() {
+		return ignoreSource{}, false, nil
+	}
+	return readMarkerSource(fs, file, dir, name)
+}
+
+// readMarkerSource reads the ignore file at file and says whether it holds
+// the marker. A file that is not there holds none.
+func readMarkerSource(fs afero.Fs, file, dir, name string) (ignoreSource, bool, error) {
+	data, err := afero.ReadFile(fs, file)
+	if os.IsNotExist(err) {
+		return ignoreSource{}, false, nil
+	} else if err != nil {
+		return ignoreSource{}, false, fmt.Errorf("could not read %s: %w", file, err)
+	}
+	// git skips a byte order mark, which would hide a marker on the first
+	// line.
+	content := string(bytes.TrimPrefix(data, utf8BOM))
+	source := ignoreSource{dir: dir, content: content, name: name}
+	return source, strings.Contains(content, IgnoredCopyMarker), nil
+}
+
+// markerSources returns every ignore file that holds the marker and could
+// bear on entries: the .gitignore of each folder above one, those found
+// inside them, info/exclude and the excludes file. Those that could not be
+// read or located cannot be ruled out, and are returned apart.
+func markerSources(ctx context.Context, fs afero.Fs, g StatusRunner, worktreePath string, entries []string, scan *treeScan) ([]ignoreSource, []unreadSource) {
+	sources, unread := scan.sources, scan.unread
+	add := func(source ignoreSource, marked bool, err error, dir string) {
+		if err != nil {
+			unread = append(unread, unreadSource{dir: dir, err: err})
+		} else if marked {
+			sources = append(sources, source)
+		}
+	}
+
+	seen := map[string]bool{}
+	for _, rel := range entries {
+		for dir := path.Dir(rel); !seen[dir]; dir = path.Dir(dir) {
+			seen[dir] = true
+			under := dir
+			if under == "." {
+				under = ""
+			}
+			source, marked, err := readGitignore(fs,
+				filepath.Join(worktreePath, dir, ".gitignore"), under, path.Join(dir, ".gitignore"))
+			add(source, marked, err, under)
+		}
+	}
+	files, err := g.IgnoreFiles(ctx, worktreePath)
+	if err != nil {
+		return sources, append(unread, unreadSource{err: err})
+	}
+	for _, f := range files {
+		source, marked, err := readMarkerSource(fs, f, "", f)
+		add(source, marked, err, "")
+	}
+	return sources, unread
+}
+
+// markedRules cuts an ignore file down to its marked patterns and the
+// negations below the first of them, which are their exceptions. Other lines
+// are left blank, so that the rest keep their numbers. It returns nothing
+// when no pattern is marked.
+func markedRules(content string) (rules string, negates bool) {
+	lines := strings.Split(content, "\n")
+	kept := make([]string, len(lines))
+	marked := false
+	for i, line := range lines {
+		switch {
+		case strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#"):
+		case strings.HasPrefix(line, "!"):
+			if marked {
+				kept[i], negates = line, true
+			}
+		case patternMarked(lines, i+1):
+			kept[i], marked = line, true
+		}
+	}
+	if !marked {
+		return "", false
+	}
+	return strings.Join(kept, "\n"), negates
+}
+
+// ruleLayers arranges sources for matching. A file with exceptions is matched
+// on its own, so that they apply to nothing but its own patterns; the rest
+// are matched together.
+func ruleLayers(sources []ignoreSource) [][]git.RuleFile {
+	var together []git.RuleFile
+	var layers [][]git.RuleFile
+	for _, s := range sources {
+		rules, negates := markedRules(s.content)
+		switch file := (git.RuleFile{Dir: s.dir, Content: rules, Name: s.name}); {
+		case rules == "":
+		case negates:
+			layers = append(layers, []git.RuleFile{file})
+		default:
+			together = append(together, file)
+		}
+	}
+	if together != nil {
+		layers = append(layers, together)
+	}
+	return layers
+}
+
+// markVerdicts says which of paths are not to be copied: SkipMarked for those
+// the marked patterns ignore, wherever they are and whatever other rule
+// ignores them too. SkipUnverified is for those that cannot be told: under an
+// ignore file that could not be read, too long to be asked about, or all of
+// them when git fails. The error is the first such reason.
 //
-// It asks git which rule decides each path rather than re-implementing
-// gitignore matching: precedence between nested files, negations, and the
-// global excludes file are git's business and easy to get subtly wrong.
-func markVerdicts(fs afero.Fs, g StatusRunner, worktreePath string, paths []string) (map[string]SkipReason, error) {
-	verdicts := map[string]SkipReason{}
-	asked, of := askedNames(g, worktreePath, paths)
-	matches, err := g.CheckIgnore(worktreePath, asked)
+// git does the matching rather than a re-implementation of gitignore here:
+// anchoring, "**", escapes and negations are easy to get subtly wrong.
+func markVerdicts(ctx context.Context, g StatusRunner, worktreePath string, sources []ignoreSource, unread []unreadSource, paths []git.RulePath) (map[string]verdict, error) {
+	verdicts := map[string]verdict{}
+	paths = askedNames(ctx, g, worktreePath, paths)
+	matches, err := g.MatchRules(ctx, worktreePath, ruleLayers(sources), paths)
 	if err != nil {
 		for _, p := range paths {
-			verdicts[p] = SkipUnverified
+			verdicts[p.Path] = verdict{reason: SkipUnverified}
 		}
 		return verdicts, err
 	}
-
-	// Ignore files are read once each, however many paths point at them.
-	lines := map[string][]string{}
-	unreadable := map[string]bool{}
-	var firstErr error
-	for i, m := range matches {
-		p := paths[of[i]]
-		// A negation ignores nothing.
-		if m.Line == 0 || strings.HasPrefix(m.Pattern, "!") {
+	var first error
+	if len(unread) > 0 {
+		first = unread[0].err
+	}
+	for i, p := range paths {
+		if matches[i].Ignored {
+			verdicts[p.Path] = verdict{reason: SkipMarked, rule: matches[i].Rule}
 			continue
 		}
-		src := m.Source
-		if !filepath.IsAbs(src) {
-			src = filepath.Join(worktreePath, src)
-		}
-		content, ok := lines[src]
-		if !ok {
-			data, err := afero.ReadFile(fs, src)
-			if err != nil {
-				unreadable[src] = true
-				if firstErr == nil {
-					firstErr = fmt.Errorf("could not read %s: %w", m.Source, err)
-				}
+		unsure := matches[i].Unchecked
+		for _, u := range unread {
+			if u.governs(p.Path) {
+				unsure = u.err
 			}
-			// git skips a byte order mark, which would hide a marker on
-			// the first line.
-			content = strings.Split(string(bytes.TrimPrefix(data, utf8BOM)), "\n")
-			lines[src] = content
 		}
-		// A marked answer to any spelling of the path wins.
-		switch {
-		case unreadable[src]:
-			if verdicts[p] != SkipMarked {
-				verdicts[p] = SkipUnverified
+		if unsure != nil {
+			verdicts[p.Path] = verdict{reason: SkipUnverified}
+			if first == nil {
+				first = unsure
 			}
-		case patternMarked(content, m.Line):
-			verdicts[p] = SkipMarked
 		}
 	}
-	return verdicts, firstErr
+	return verdicts, first
 }
 
-// askedNames returns the names to ask git about for paths, and for each the
-// index of the path it stands for. Where git composes the names it reads from
-// disk, a name that is not plain ASCII is asked about as it is on disk,
-// composed and decomposed: check-ignore takes what it is given, and a pattern
-// may be written either way. When in doubt whether git does, all are asked.
-func askedNames(g StatusRunner, worktreePath string, paths []string) ([]string, []int) {
-	asked := make([]string, 0, len(paths))
-	of := make([]int, 0, len(paths))
+// askedNames adds to paths the other ways of writing their names. Where git
+// composes the names it reads from disk, a name that is not plain ASCII is
+// asked about as it is on disk, composed and decomposed: check-ignore takes
+// what it is given, and a pattern may be written either way. When in doubt
+// whether git does, all are asked.
+func askedNames(ctx context.Context, g StatusRunner, worktreePath string, paths []git.RulePath) []git.RulePath {
 	composes, known := false, false
 	for i, p := range paths {
-		asked, of = append(asked, p), append(of, i)
-		if isASCII(p) {
+		if isASCII(p.Path) {
 			continue
 		}
 		if !known {
-			on, err := g.PrecomposesUnicode(worktreePath)
+			on, err := g.PrecomposesUnicode(ctx, worktreePath)
 			composes, known = on || err != nil, true
 		}
 		if !composes {
-			continue
+			break
 		}
 		for _, form := range []norm.Form{norm.NFC, norm.NFD} {
-			if other := form.String(p); other != p {
-				asked, of = append(asked, other), append(of, i)
+			if other := form.String(p.Path); other != p.Path {
+				paths[i].Also = append(paths[i].Also, other)
 			}
 		}
 	}
-	return asked, of
+	return paths
 }
 
 func isASCII(s string) bool {

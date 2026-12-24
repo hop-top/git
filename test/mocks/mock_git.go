@@ -1,6 +1,8 @@
 package mocks
 
 import (
+	"context"
+
 	"hop.top/git/internal/git"
 )
 
@@ -301,18 +303,18 @@ func (m *MockGit) RunInDir(dir string, cmd string, args ...string) (string, erro
 	return m.Runner.RunInDir(dir, cmd, args...)
 }
 
-// CheckIgnore reports no path as matching a rule
-func (m *MockGit) CheckIgnore(dir string, paths []string) ([]git.IgnoreMatch, error) {
-	return make([]git.IgnoreMatch, len(paths)), nil
+// MatchRules reports no path as ignored by the rules
+func (m *MockGit) MatchRules(_ context.Context, worktree string, layers [][]git.RuleFile, paths []git.RulePath) ([]git.RuleMatch, error) {
+	return make([]git.RuleMatch, len(paths)), nil
 }
 
 // PrecomposesUnicode reports that names are read as they are
-func (m *MockGit) PrecomposesUnicode(dir string) (bool, error) {
+func (m *MockGit) PrecomposesUnicode(_ context.Context, dir string) (bool, error) {
 	return false, nil
 }
 
 // IgnoreFiles reports no ignore files
-func (m *MockGit) IgnoreFiles(dir string) ([]string, error) {
+func (m *MockGit) IgnoreFiles(_ context.Context, dir string) ([]string, error) {
 	return nil, nil
 }
 

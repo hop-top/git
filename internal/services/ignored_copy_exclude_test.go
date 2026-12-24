@@ -152,12 +152,7 @@ func TestCopyIgnored_ComposesWithMarker(t *testing.T) {
 	gitignore := strings.Join([]string{"#-hop-#", "private/", ".tlc/", "extra/", ".env"}, "\n")
 	fs, src, dst, g := markerFixture(t, gitignore, map[string]string{
 		".tlc/db": "x", "private/p": "p", "extra/e": "e", ".env": "S",
-	}, map[string]fakeIgnoreRule{
-		".tlc":    {source: ".gitignore", line: 3, pattern: ".tlc/"},
-		"private": {source: ".gitignore", line: 2, pattern: "private/"},
-		"extra":   {source: ".gitignore", line: 4, pattern: "extra/"},
-		".env":    {source: ".gitignore", line: 5, pattern: ".env"},
-	})
+	}, ".tlc", "private", "extra", ".env")
 	res, err := CopyIgnored(fs, g, src, dst, IgnoredCopyOptions{Exclude: []string{"extra"}})
 	if err != nil {
 		t.Fatal(err)
