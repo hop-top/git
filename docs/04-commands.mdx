@@ -768,19 +768,35 @@ directory and the hub's state entry; the repository's other hubs stay
 in state. `--dry-run` lists each of these. A default hub keeps its hopspace in itself, so that goes with
 it. A `--global` hub's hopspace lives in
 `$GIT_HOP_DATA_HOME/<org>/<repo>` and may be shared by other hubs of
-the same repository, so it is deleted only when no other hub state
-records still uses it: one whose `hop.json` marks it global
-(`repo.mode: global`) and so resolves to that hopspace. Otherwise it is
-kept, with a `hint:`, and goes with the last hub that uses it. A kept
+the same repository, so it is deleted only when no other hub uses it:
+one whose `hop.json` marks it global (`repo.mode: global`) and so
+resolves to that hopspace. The hubs looked at are those `state.json`
+records and those the hopspace's own `hop.json` records worktrees of, so
+one missing from either still counts. A hopspace kept for another hub
+gets a `hint:`, and goes with the last hub that uses it. A kept
 hopspace loses the removed hub's entries: its worktrees' records in
 `hop.json` and their ports and volumes.
 
-- A hub state records whose directory is gone does not count as using
-  it.
-- A hub whose `hop.json` cannot be read counts when state recorded it
-  as global, so a hub that may still be repaired keeps its hopspace.
-- When state itself cannot be read, which hubs use the hopspace is
-  unknown and it is kept.
+It is also kept when it cannot be told whether another hub uses it. The
+line naming the hopspace says which hub or file that is, and the hub
+given to `remove` is removed all the same:
+
+- `state.json`, or the hopspace's `hop.json`, cannot be read; or that
+  `hop.json` is missing and the removed hub was a `--global` one.
+- A hub only the hopspace records cannot be read, or its directory is
+  gone: it may have been moved, its worktrees still linking into the
+  dependency store.
+- A record an earlier release wrote, naming no hub, is of a worktree
+  that is there and is neither the removed hub's nor inside a known hub.
+
+Unless another hub is known to use it, the `hint:` is to delete the
+hopspace by hand once no worktree links into it.
+
+For a hub `state.json` records, two rules differ:
+
+- One whose directory is gone does not count as using it.
+- One whose `hop.json` cannot be read counts when state recorded it as
+  global, so a hub that may still be repaired keeps its hopspace.
 
 `--dry-run` says whether the hopspace would be kept or deleted, and
 why, and how many of the hub's `hop.json` records a kept one would lose.
