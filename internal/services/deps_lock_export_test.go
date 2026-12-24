@@ -14,6 +14,14 @@ func SetInstallWaitForTest(d time.Duration) func() {
 	return func() { InstallWait = prev }
 }
 
+// SetMakeWaitForTest sets how long a run waits for another to make a store
+// install and returns a function that restores it.
+func SetMakeWaitForTest(d time.Duration) func() {
+	prev := MakeWait
+	MakeWait = d
+	return func() { MakeWait = prev }
+}
+
 // SetOnLockBusyForTest runs fn when a lock is found held, before the wait
 // for it, and returns a function that restores the default.
 func SetOnLockBusyForTest(fn func(string)) func() {
@@ -32,4 +40,14 @@ func SetTryAcquireForTest(acquire func(*filelock.Lock) (bool, error), probe func
 	prevAcquire, prevProbe := tryAcquire, probeLock
 	tryAcquire, probeLock = acquire, probe
 	return func() { tryAcquire, probeLock = prevAcquire, prevProbe }
+}
+
+// LockMakeForTest takes the make lock of depsKey, as a run installing it
+// does.
+func (m *DepsManager) LockMakeForTest(depsKey string) (func(), error) {
+	l := &entryLock{m: m, depsKey: depsKey}
+	if err := l.lock(); err != nil {
+		return nil, err
+	}
+	return l.unlock, nil
 }

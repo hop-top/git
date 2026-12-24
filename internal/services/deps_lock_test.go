@@ -34,11 +34,14 @@ dir=node_modules
 echo "${0##*/} $PWD" >> "$FAKE_LOG"
 mkdir -p $dir/a
 echo content > $dir/a/index
+[ "${0##*/}" = pnpm ] && echo 'layoutVersion: 5' > $dir/.modules.yaml
+[ -f outward-link ] && ln -sfn ../../shared $dir/shared
 [ -z "$FAKE_NPM_KILL" ] || { kill -9 $PPID; exit 1; }
 if [ -p "$PWD.go" ]; then
 	exec 3< "$PWD.go"
 	echo started > "$PWD.started"
 	read line <&3
+	[ "$line" = fail ] && exit 1
 	[ -f $dir/a/index ] || exit 1
 fi
 `
@@ -50,8 +53,10 @@ func newLockFixture(t *testing.T) lockFixture {
 	f := lockFixture{newPyFixture(t)}
 	f.tool(t, "npm", fakeBlockingNPM)
 	f.tool(t, "composer", fakeBlockingNPM)
+	f.tool(t, "pnpm", fakeBlockingNPM)
 	f.tool(t, "docker", "#!/bin/sh\nexit 0\n")
 	t.Cleanup(services.SetInstallWaitForTest(0))
+	t.Cleanup(services.SetMakeWaitForTest(0))
 	return f
 }
 
@@ -72,16 +77,26 @@ func (f lockFixture) installs(t *testing.T, wt string) int {
 	return strings.Count(f.calls(t), " "+wt+"\n")
 }
 
-// running is an install stopped half way. finish lets it go on and returns
-// its run's error.
+// running is an install stopped half way. finish lets it go on, fail makes
+// it fail; both return its run's error. Only the first of them acts.
 type running struct {
-	wt     string
-	finish func() error
+	wt      string
+	started func(*testing.T)
+	finish  func() error
+	fail    func() error
 }
 
 // block starts EnsureDeps for wt and returns once its package manager is in
 // the middle of the install. Later installs in wt do not stop.
 func (f lockFixture) block(t *testing.T, wt string) running {
+	t.Helper()
+	r := f.start(t, wt)
+	r.started(t)
+	return r
+}
+
+// start is block without the wait; started is that wait.
+func (f lockFixture) start(t *testing.T, wt string) running {
 	t.Helper()
 	require.NoError(t, syscall.Mkfifo(wt+".go", 0o600))
 	require.NoError(t, syscall.Mkfifo(wt+".started", 0o600))
@@ -99,27 +114,37 @@ func (f lockFixture) block(t *testing.T, wt string) running {
 		s, _ := bufio.NewReader(started).ReadString('\n')
 		line <- s
 	}()
-	select {
-	case <-line:
-	case err := <-done:
-		t.Fatalf("the install did not start: %v", err)
-	}
-	require.NoError(t, os.Remove(wt+".go"))
-	require.NoError(t, os.Remove(wt+".started"))
-
 	var finished bool
 	var result error
-	finish := func() error {
-		if !finished {
-			finished = true
-			_, err := release.WriteString("go\n")
-			require.NoError(t, err)
-			result = <-done
+	await := func(t *testing.T) {
+		t.Helper()
+		select {
+		case <-line:
+		case err := <-done:
+			// For the cleanup, which would wait for it again.
+			finished, result = true, err
+			t.Fatalf("the install did not start: %v", err)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the install did not start")
 		}
-		return result
+		require.NoError(t, os.Remove(wt+".go"))
+		require.NoError(t, os.Remove(wt+".started"))
 	}
+
+	answer := func(line string) func() error {
+		return func() error {
+			if !finished {
+				finished = true
+				_, err := release.WriteString(line + "\n")
+				require.NoError(t, err)
+				result = <-done
+			}
+			return result
+		}
+	}
+	finish := answer("go")
 	t.Cleanup(func() { _ = finish() })
-	return running{wt: wt, finish: finish}
+	return running{wt: wt, started: await, finish: finish, fail: answer("fail")}
 }
 
 func (f lockFixture) records(t *testing.T) []os.DirEntry {

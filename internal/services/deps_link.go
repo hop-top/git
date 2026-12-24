@@ -29,7 +29,8 @@ import (
 // attempt leaves the worktree linked as it was.
 //
 // Only one run at a time does this for a worktree's DepsDir
-// (lockTarget); ErrDepsBusy when another still is after the wait.
+// (lockTarget), and only one makes a store install (entryLock);
+// ErrDepsBusy when another still is after the wait.
 func (m *DepsManager) linkDeps(worktreePath, branch string, pm PackageManager, hash, lockfilePath string) error {
 	return m.linkDepsIf(nil, worktreePath, branch, pm, hash, lockfilePath)
 }
@@ -50,18 +51,23 @@ func (m *DepsManager) linkDepsIf(needed func() bool, worktreePath, branch string
 	if needed != nil && !needed() {
 		return errSettled
 	}
-	// Read again: a git pull during the wait changes what gets installed.
-	if lockfilePath != "" {
-		if hash, err = pm.HashLockfile(m.fs, lockfilePath); err != nil {
-			return fmt.Errorf("failed to hash lockfile: %w", err)
+	for {
+		// Read again: a git pull during the wait changes what gets installed.
+		if lockfilePath != "" {
+			if hash, err = pm.HashLockfile(m.fs, lockfilePath); err != nil {
+				return fmt.Errorf("failed to hash lockfile: %w", err)
+			}
+		}
+		unlockUse, err := m.lockUse(depsDir, pm.GetDepsKey(hash))
+		if err != nil {
+			return err
+		}
+		err = m.linkDepsLocked(worktreePath, branch, pm, hash, lockfilePath)
+		unlockUse()
+		if !errors.Is(err, errLockfileChanged) {
+			return err
 		}
 	}
-	unlockUse, err := m.lockUse(depsDir, pm.GetDepsKey(hash))
-	if err != nil {
-		return err
-	}
-	defer unlockUse()
-	return m.linkDepsLocked(worktreePath, branch, pm, hash, lockfilePath)
 }
 
 func (m *DepsManager) linkDepsLocked(worktreePath, branch string, pm PackageManager, hash, lockfilePath string) error {
@@ -86,15 +92,51 @@ func (m *DepsManager) linkDepsLocked(worktreePath, branch string, pm PackageMana
 		return err
 	}
 
-	if shareable {
-		// A single link to this install, as earlier releases made, is
-		// converted here: npm ci through it would empty the install for
-		// every worktree. Only the link is replaced; the install is read.
+	// A single link to the install, as earlier releases made, is converted
+	// by linking: npm ci through it would empty the install for every
+	// worktree. Only the link is replaced; the install is read.
+	link := func() error {
 		if err := m.linkEntriesInto(depsPath, depsDir, cur); err != nil {
 			return err
 		}
 		m.Registry.AddUsage(depsKey, branch)
 		return nil
+	}
+	if shareable {
+		return link()
+	}
+
+	// Before anything is taken down, so giving up leaves it all as it was.
+	entry := &entryLock{m: m, depsKey: depsKey}
+	defer entry.unlock()
+	if !m.installsLocally(depsKey, pm) {
+		err := entry.lock()
+		if errors.Is(err, ErrDepsBusy) {
+			return fmt.Errorf("%w after %s: %s in %s is not set up; run 'git hop doctor --fix' once that run has finished",
+				err, MakeWait, pm.DepsDir, worktreePath)
+		}
+		if err != nil {
+			return err
+		}
+		// The wait may have been long.
+		if changed, err := m.lockfileChanged(pm, hash, lockfilePath); err != nil {
+			return err
+		} else if changed {
+			return errLockfileChanged
+		}
+		if cur, err = m.readDepsDir(depsDir, worktreePath, pm); err != nil {
+			return err
+		}
+		if shareable, err = m.shareableInstall(depsPath); err != nil {
+			return err
+		}
+		if shareable {
+			entry.unlock()
+			return link()
+		}
+		if m.installsLocally(depsKey, pm) {
+			entry.unlock()
+		}
 	}
 
 	// Before anything is taken down for an install that cannot run.
@@ -104,15 +146,12 @@ func (m *DepsManager) linkDepsLocked(worktreePath, branch string, pm PackageMana
 	if err := m.takeDownDepsDir(depsDir, cur); err != nil {
 		return err
 	}
-	stayed, err := m.installDeps(depsKey, worktreePath, pm, hash)
+	stayed, err := m.installDeps(entry, worktreePath, pm, hash)
 	if err != nil {
 		return m.restoreAfterFailure(fmt.Errorf("failed to install deps: %w", err), depsDir, cur)
 	}
 	if stayed {
 		return nil
-	}
-	if err := m.writeInstallManifest(depsPath); err != nil {
-		return m.restoreAfterFailure(err, depsDir, cur)
 	}
 	m.Registry.UpdateEntryMetadata(depsKey, hash, filepath.Base(lockfilePath))
 	if err := m.layEntryLinks(depsPath, depsDir); err != nil {
@@ -265,6 +304,8 @@ func (m *DepsManager) removeInstall(depsKey string) error {
 	if err := m.fs.Remove(InstallManifestPath(path)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	m.removeLeftovers(path)
+	_ = m.fs.Remove(m.localMarkPath(depsKey))
 	store := DepsStorePath(m.RepoPath)
 	for dir := filepath.Dir(path); isBelow(dir, store); dir = filepath.Dir(dir) {
 		empty, err := afero.IsEmpty(m.fs, dir)
