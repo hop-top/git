@@ -66,6 +66,10 @@ func setUpWorktreeDeps(fs afero.Fs, t EnvTarget, globalConfig *config.GlobalConf
 		output.Warn("Failed to ensure dependencies: %v", err)
 		return false
 	}
+	// Nothing was: the warnings say why.
+	if dm.skipped == len(detected) {
+		return false
+	}
 	output.Info("Dependencies installed.")
 	return true
 }

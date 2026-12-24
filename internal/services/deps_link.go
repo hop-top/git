@@ -30,6 +30,9 @@ func (m *DepsManager) linkDeps(worktreePath, branch string, pm PackageManager, h
 	depsKey := pm.GetDepsKey(hash)
 	depsPath := m.getDepsPath(depsKey)
 	depsDir := filepath.Join(worktreePath, pm.DepsDir)
+	if m.userEnvironment(depsDir, pm) {
+		return nil
+	}
 
 	cur, err := m.readDepsDir(depsDir, worktreePath, pm)
 	if err != nil {

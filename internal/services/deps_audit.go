@@ -27,9 +27,12 @@ func (m *DepsManager) auditDeps(branch, worktreePath string, pm PackageManager) 
 		return Issue{}, false
 	}
 
+	symlinkPath := filepath.Join(worktreePath, pm.DepsDir)
+	if m.userEnvironment(symlinkPath, pm) {
+		return Issue{}, false
+	}
 	expectedDepsKey := pm.GetDepsKey(expectedHash)
 	expectedDepsPath := m.getDepsPath(expectedDepsKey)
-	symlinkPath := filepath.Join(worktreePath, pm.DepsDir)
 	issue := Issue{
 		WorktreePath: worktreePath,
 		Branch:       branch,
@@ -134,6 +137,9 @@ func (m *DepsManager) unshareableStoreInstall(pm PackageManager, target string, 
 func (m *DepsManager) storeLocalReason(depsPath string) (LocalReason, error) {
 	if isPnpmInstall(m.fs, depsPath) {
 		return LocalReasonPnpm, nil
+	}
+	if isVenv(m.fs, depsPath) {
+		return LocalReasonVenv, nil
 	}
 	if ok, _ := afero.Exists(m.fs, InstallManifestPath(depsPath)); ok {
 		return "", nil
