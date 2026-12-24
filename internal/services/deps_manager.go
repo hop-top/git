@@ -427,49 +427,22 @@ func copyFile(fs afero.Fs, src, dst string, mode os.FileMode) error {
 }
 
 // installDeps runs pm's install for worktreePath and puts the result in
-// the store at depsKey, or, when it cannot be shared, leaves it in the
-// worktree as a local install marked with hash. It reports whether the
+// the store as entry's install, or, when it cannot be shared, leaves it in
+// the worktree as a local install marked with hash. It reports whether the
 // install stayed local.
 //
-// Package managers fall into two camps:
+// Every package manager writes ./<DepsDir> of the directory it runs in, so
+// the install runs in the worktree and the result is moved into the store,
+// unless it has links out of it (localReasonOf). No DepsDir afterwards is
+// a local install too for a worktree that resolves through Plug'n'Play
+// (usesPnP), and otherwise an error rather than an empty store install.
 //
-//  1. cwd-relative writers — npm ci, pnpm install, go mod vendor, composer
-//     install, bundle install: they ignore any target-dir argument and
-//     write to ./<DepsDir> of cwd. For these, we run with cwd=worktreePath
-//     and then relocate worktreePath/<DepsDir> into the store, unless it
-//     has links out of it (localReasonOf).
-//  2. target-dir writers: they populate the store's directory directly,
-//     so no worktree-local DepsDir is produced.
-//
-// After install, exactly one of the two must be populated:
-//   - worktreePath/<DepsDir> exists → keep it local or relocate it.
-//   - the store's directory has content (from a target-dir writer) →
-//     nothing to do.
-//   - neither, but the worktree resolves through Plug'n'Play (usesPnP) →
-//     a local install with no DepsDir.
-//   - neither → install silently produced nothing; error out rather than
-//     leave an empty cache entry behind.
-//
-// A store directory this call did not create (an install found damaged
-// or unshareable) is left alone unless the install replaces it: other
-// worktrees may still link to it.
+// The store is not written before the install has succeeded
+// (publishInstall): a failed install removes only what it made in the
+// worktree, and other worktrees may still link to what the store holds.
 //
 // See https://github.com/hop-top/git/issues/11 and PR #13 review.
-func (m *DepsManager) installDeps(depsKey, worktreePath string, pm PackageManager, hash string) (bool, error) {
-	targetDir := m.getDepsPath(depsKey)
-	existed, err := afero.Exists(m.fs, targetDir)
-	if err != nil {
-		return false, fmt.Errorf("failed to check target directory: %w", err)
-	}
-	dropCreated := func() {
-		if !existed {
-			_ = m.removeInstall(depsKey)
-		}
-	}
-	if err := m.fs.MkdirAll(targetDir, 0755); err != nil {
-		return false, fmt.Errorf("failed to create target directory: %w", err)
-	}
-
+func (m *DepsManager) installDeps(entry *entryLock, worktreePath string, pm PackageManager, hash string) (bool, error) {
 	worktreeDeps := filepath.Join(worktreePath, pm.DepsDir)
 	hadDeps, err := afero.Exists(m.fs, worktreeDeps)
 	if err != nil {
@@ -480,8 +453,7 @@ func (m *DepsManager) installDeps(depsKey, worktreePath string, pm PackageManage
 		return false, fmt.Errorf("failed to record the install: %w", err)
 	}
 
-	if err := pm.Install(targetDir, worktreePath); err != nil {
-		dropCreated()
+	if err := pm.Install(worktreePath); err != nil {
 		// A half-made venv this install created would pass for one of
 		// the user's own, and never be installed into again.
 		if !hadDeps && isVenv(m.fs, worktreeDeps) {
@@ -494,74 +466,45 @@ func (m *DepsManager) installDeps(depsKey, worktreePath string, pm PackageManage
 		return false, fmt.Errorf("failed to run install: %w", err)
 	}
 
-	// Case 1: install wrote into worktreePath/<DepsDir>. linkDeps
-	// guarantees this path held nothing but a local install before the
-	// install ran, so anything here now was produced by the install
-	// command (not a stale symlink/dir).
-	if exists, err := afero.DirExists(m.fs, worktreeDeps); err != nil {
+	// linkDeps guarantees this path held nothing but a local install
+	// before the install ran, so anything here now was produced by the
+	// install command (not a stale symlink/dir).
+	exists, err := afero.DirExists(m.fs, worktreeDeps)
+	if err != nil {
 		return false, fmt.Errorf("failed to check worktree deps dir: %w", err)
-	} else if exists {
-		reason, err := localReasonOf(m.fs, worktreeDeps, worktreePath)
-		if err != nil {
-			dropCreated()
-			return false, fmt.Errorf("failed to check %s for links: %w", worktreeDeps, err)
-		}
-		if reason != "" {
-			dropCreated()
-			if err := writeLocalMarker(m.fs, worktreeDeps, hash); err != nil {
-				return false, fmt.Errorf("failed to mark local install %s: %w", worktreeDeps, err)
-			}
-			m.endInstall(worktreeDeps)
-			return true, nil
-		}
+	}
+	if !exists {
 		m.endInstall(worktreeDeps)
-		// A local install refreshed in place may now be shareable; its
-		// marker must not travel into the store.
-		if err := m.fs.Remove(filepath.Join(worktreeDeps, LocalInstallMarker)); err != nil && !os.IsNotExist(err) {
-			return false, fmt.Errorf("failed to unmark %s: %w", worktreeDeps, err)
-		}
-		if err := RelocateDir(m.fs, worktreeDeps, targetDir); err != nil {
-			m.fs.RemoveAll(targetDir)
-			return false, fmt.Errorf("failed to relocate %s into shared cache: %w", pm.DepsDir, err)
-		}
-		return false, nil
-	}
-
-	m.endInstall(worktreeDeps)
-
-	// Case 2: target-dir writer. Verify the install actually put
-	// something into targetDir. An empty targetDir after install means the
-	// command silently produced nothing — surface the bug instead of
-	// caching the emptiness.
-	populated, err := dirHasEntries(m.fs, targetDir)
-	if err != nil {
-		return false, fmt.Errorf("failed to inspect target directory: %w", err)
-	}
-	if !populated {
-		m.fs.RemoveAll(targetDir)
-		dropCreated()
-		// Case 3: Plug'n'Play (yarn's default linker) resolves packages
-		// through .pnp.cjs in the worktree and writes no DepsDir at all.
-		// The install stays in the worktree; there is nothing to share.
+		// Plug'n'Play (yarn's default linker) resolves packages through
+		// .pnp.cjs in the worktree and writes no DepsDir at all. The
+		// install stays in the worktree; there is nothing to share.
 		if usesPnP(m.fs, worktreePath) {
+			m.noteLocal(entry.depsKey)
 			return true, nil
 		}
-		return false, fmt.Errorf("install for package manager %q produced no deps (neither %s/%s nor %s was populated)", pm.Name, worktreePath, pm.DepsDir, targetDir)
+		return false, fmt.Errorf("install for package manager %q produced no deps (%s was not created)", pm.Name, worktreeDeps)
 	}
-	return false, nil
-}
 
-// dirHasEntries reports whether path is a directory containing at least
-// one entry. Returns false if path does not exist.
-func dirHasEntries(fs afero.Fs, path string) (bool, error) {
-	entries, err := afero.ReadDir(fs, path)
+	reason, err := localReasonOf(m.fs, worktreeDeps, worktreePath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
+		return false, fmt.Errorf("failed to check %s for links: %w", worktreeDeps, err)
 	}
-	return len(entries) > 0, nil
+	if reason != "" {
+		if err := m.keepLocal(worktreeDeps, hash); err != nil {
+			return false, err
+		}
+		// Before the make lock goes, so the runs waiting see it.
+		m.noteLocal(entry.depsKey)
+		m.endInstall(worktreeDeps)
+		return true, nil
+	}
+	m.endInstall(worktreeDeps)
+	// A local install refreshed in place may now be shareable; its
+	// marker must not travel into the store.
+	if err := m.fs.Remove(filepath.Join(worktreeDeps, LocalInstallMarker)); err != nil && !os.IsNotExist(err) {
+		return false, fmt.Errorf("failed to unmark %s: %w", worktreeDeps, err)
+	}
+	return m.publishInstall(entry, worktreeDeps, hash)
 }
 
 // createSymlink creates a symlink from source to target

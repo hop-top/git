@@ -132,9 +132,9 @@ func (pm *PackageManager) HashLockfileLong(fs afero.Fs, lockfilePath string) (st
 	return fullHash[:12], nil
 }
 
-// Install runs the install command in the target directory.
+// Install runs the install command in the worktree.
 // Returns ErrBinaryNotFound if the package manager binary is not in PATH.
-func (pm *PackageManager) Install(targetDir string, worktreePath string) error {
+func (pm *PackageManager) Install(worktreePath string) error {
 	if len(pm.InstallCmd) == 0 {
 		return fmt.Errorf("no install command defined for %s", pm.Name)
 	}

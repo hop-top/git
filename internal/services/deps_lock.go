@@ -31,10 +31,15 @@ import (
 //   - store.lock: held by env gc while it picks and removes installs, and
 //     by an install only while it takes its use lock, so that neither can
 //     miss the other.
+//   - <key>.make: the store install key is being made or replaced
+//     (deps_publish.go). Its holder takes no other lock, so waiting for it
+//     with the others held cannot deadlock. The runs waiting hold their
+//     use locks, so env gc keeps the install.
 //
-// Lock order: <target>.lock, then store.lock, then the .use lock; env gc
-// holds store.lock and only probes the others. None of them is taken with
-// a registry, state or hopspace lock held, nor is one of those taken while
+// Lock order: <target>.lock, then store.lock, then the .use lock, then the
+// .make lock; store.lock is dropped before .make is taken, and env gc holds
+// store.lock and only probes the others. None of them is taken with a
+// registry, state or hopspace lock held, nor is one of those taken while
 // waiting for them.
 
 const (
@@ -141,19 +146,25 @@ func (m *DepsManager) installUses() (map[string]string, error) {
 	return uses, nil
 }
 
-// lockFile takes the lock name, waiting up to installWait while another run
-// holds it, and returns its release. what names that run's work, and cause
-// says it in doctor's words. Only a
-// store on disk is shared with other processes; any other filesystem is
+// lockFile is lockWithin for the locks held only briefly, or by a run on
+// the same directory: it waits up to InstallWait.
+func (m *DepsManager) lockFile(name, what string, cause LockCause) (func(), error) {
+	return m.lockWithin(InstallWait, name, what, what, cause)
+}
+
+// lockWithin takes the lock name, waiting up to wait while another run
+// holds it, and returns its release. notice says what is waited for, what
+// names that run's work in the error, and cause says it in doctor's words.
+// Only a store on disk is shared with other processes; any other filesystem is
 // this process's own and needs none. On a filesystem that has no locks the
 // run goes on without one, after one warning.
-func (m *DepsManager) lockFile(name, what string, cause LockCause) (func(), error) {
+func (m *DepsManager) lockWithin(wait time.Duration, name, notice, what string, cause LockCause) (func(), error) {
 	if _, onDisk := m.fs.(*afero.OsFs); !onDisk {
 		return func() {}, nil
 	}
 	path := m.lockPath(name)
 	lock := filelock.New(path)
-	deadline := time.Now().Add(InstallWait)
+	deadline := time.Now().Add(wait)
 	for waiting := false; ; {
 		ok, err := tryAcquire(lock)
 		if errors.Is(err, errors.ErrUnsupported) {
@@ -172,7 +183,7 @@ func (m *DepsManager) lockFile(name, what string, cause LockCause) (func(), erro
 		}
 		if !waiting {
 			waiting = true
-			output.Note("Waiting for %s...", what)
+			output.Note("Waiting for %s...", notice)
 			onLockBusy(path)
 		}
 		if time.Now().After(deadline) {
@@ -203,3 +214,7 @@ func (m *DepsManager) lockUse(depsDir, depsKey string) (func(), error) {
 	defer unlockStore()
 	return m.lockFile(keyID(depsKey)+"."+m.targetID(depsDir)+".use", "git hop env gc checking "+depsKey, CauseStore)
 }
+
+// MakeWait bounds the wait for another run making a store install, which
+// takes as long as the install does.
+var MakeWait = 10 * time.Minute
