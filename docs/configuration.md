@@ -455,7 +455,8 @@ there, including code checked out there earlier for review.
 - the source belongs to a fork;
 - `target/` holds tracked files in the source, is not git-ignored there, or
   git cannot tell;
-- a symbolic link in the source's `target/` leads out of it;
+- a symbolic link in the source's `target/` leads out of it (the line names
+  the first such link and where it leads);
 - the filesystem cannot clone files (nothing is ever copied instead), the
   source is on another volume, or the new worktree is on another volume
   than the repository's git directory;
@@ -469,6 +470,9 @@ there, including code checked out there earlier for review.
   is set, or a Cargo config sets `build.target-dir` or `build.build-dir`;
 - a Cargo config cannot be read or parsed, or uses `include`, which is not
   followed;
+- every unit built in the source recorded paths of it (see the limits
+  below), so the clone would reuse nothing; the line says when `CARGO_HOME`
+  is inside the source;
 - the new worktree already has a `target`.
 
 A failure while cloning (a full disk, say) is a warning, `could not clone
@@ -489,7 +493,8 @@ that clones. Builds in the source wait while it is being cloned; several
   build script's output or a unit's dependency list names a file of the
   source worktree (a script that finds the workspace through `OUT_DIR` and
   prints `rerun-if-changed` for a file there), that unit is left out of the
-  clone and builds again; `git hop add` names it.
+  clone and builds again; `git hop add` names the packages of such units,
+  the first five by name.
 - A build script that reads such a file without naming it anywhere cannot
   be found: the new worktree keeps the output built from the source's file.
   Run `cargo clean -p <package>` there to build that package again.
@@ -499,6 +504,8 @@ that clones. Builds in the source wait while it is being cloned; several
   sources back to older times after `git hop add` (a
   `post-worktree-add` hook restoring commit times) can make Cargo keep the
   source's output.
+- A project that compiles a `cxx` bridge gets no clone: `cxx-build` puts
+  links in `target/` that lead out of it.
 
 ### `hop.add.fetch`
 
