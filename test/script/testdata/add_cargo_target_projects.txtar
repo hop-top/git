@@ -72,7 +72,7 @@ exec git-hop add --no-env-start feat/on
 [darwin] stdout '^Cloned rs/target/ from .*hops/main \(copy-on-write\)$'
 [darwin] exists $WORK/hub/hops/feat/on/rs/target/debug/app
 [darwin] stdout '^Left out of it, to build again here, what recorded paths of that worktree: watch$'
-[!darwin] stdout 'Cloned rs/target/ from|Did not clone rs/target/: the filesystem cannot clone files'
+[!darwin] stdout 'Cloned rs/target/ from|Did not clone rs/target/: .*: the filesystem cannot clone files'
 stdout '^Did not clone sdk/rs/target/: no sibling worktree with the same Cargo.lock has a built target/$'
 ! stdout 'testdata'
 ! stdout '[Cc]lone[d]? target/'
