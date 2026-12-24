@@ -3,8 +3,10 @@ package services
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/afero"
@@ -237,21 +239,50 @@ func (m *DepsManager) flatDepsPaths(pm PackageManager, hash string) []string {
 	return paths
 }
 
-// SetLinkScope gives the worktrees of every hub git-hop knows of, which
-// GarbageCollect checks for links before it removes an old-layout install
-// (isFlatDepsKey). Until it is set, old-layout installs are never
-// collected: hubs whose paths end the same way could share one with the
-// hub collecting, so its own worktrees alone cannot show one unused.
-func (m *DepsManager) SetLinkScope(worktrees []string) {
-	m.linkScope = append([]string{}, worktrees...)
-	m.linkScopeSet = true
+// oldLayoutWalk is what walks of whole worktrees found linking into
+// installs of the old layout. No run makes a new link into one, so a walk
+// stays good while GarbageCollect takes the store lock; what a run can put
+// back, a DepsDir it had taken down, is read again under it.
+type oldLayoutWalk struct {
+	looked map[string]bool // install paths the roots were searched for
+	roots  map[string]bool // walked
+	linked map[string]bool // install paths a link was found into
+	// unread is why a root could not be walked through: every old-layout
+	// install is then kept.
+	unread error
+}
+
+// walk searches the roots not yet walked for links into paths. The first
+// walk settles which paths are searched for.
+func (w *oldLayoutWalk) walk(fs afero.Fs, roots, paths []string) {
+	if w.roots == nil {
+		w.looked, w.roots, w.linked = map[string]bool{}, map[string]bool{}, map[string]bool{}
+		for _, path := range paths {
+			w.looked[path] = true
+		}
+	}
+	searched := slices.Collect(maps.Keys(w.looked))
+	if len(searched) == 0 {
+		return
+	}
+	for _, root := range uniquePaths(roots) {
+		if w.roots[root] {
+			continue
+		}
+		err := collectLinks(fs, root, searched, func(path, _ string) { w.linked[path] = true })
+		if err != nil && w.unread == nil {
+			w.unread = fmt.Errorf("%w: make it readable, or remove that worktree", err)
+		}
+		w.roots[root] = true
+	}
 }
 
 // orphaned returns the keys of this store's installs no worktree links to:
 // those the registry, rebuilt from worktrees, has no user for, less the
-// old-layout ones a link found by a walk of worktrees and the link scope
-// still points into.
-func (m *DepsManager) orphaned(worktrees map[string]string) ([]string, error) {
+// old-layout ones walked finds linked. Those are collected only with every
+// hub's worktrees listed (scope): hubs whose paths end the same way could
+// share one with the hub collecting.
+func (m *DepsManager) orphaned(worktrees map[string]string, scope LinkScope, walked *oldLayoutWalk) ([]string, error) {
 	if err := m.Registry.RebuildFromWorktrees(m.fs, worktrees, m.PackageManagers, m.RepoPath); err != nil {
 		return nil, fmt.Errorf("failed to rebuild registry: %w", err)
 	}
@@ -264,27 +295,19 @@ func (m *DepsManager) orphaned(worktrees map[string]string) ([]string, error) {
 		}
 		orphaned = append(orphaned, key)
 	}
-	if len(flat) == 0 || !m.linkScopeSet {
+	if len(flat) == 0 || !scope.Complete {
 		return orphaned, nil
 	}
 
-	linked := make(map[string]bool, len(flat))
 	paths := make([]string, 0, len(flat))
 	for _, key := range flat {
 		paths = append(paths, m.getDepsPath(key))
 	}
-	roots := append([]string{}, m.linkScope...)
-	for _, wt := range worktrees {
-		roots = append(roots, wt)
-	}
-	for _, root := range uniquePaths(roots) {
-		err := collectLinks(m.fs, root, paths, func(path, _ string) { linked[path] = true })
-		if err != nil {
-			return nil, err
-		}
-	}
+	roots := slices.AppendSeq(slices.Clone(scope.Worktrees), maps.Values(worktrees))
+	walked.walk(m.fs, roots, paths)
 	for _, key := range flat {
-		if !linked[m.getDepsPath(key)] {
+		path := m.getDepsPath(key)
+		if walked.looked[path] && !walked.linked[path] {
 			orphaned = append(orphaned, key)
 		}
 	}
@@ -304,7 +327,6 @@ func (m *DepsManager) removeInstall(depsKey string) error {
 	if err := m.fs.Remove(InstallManifestPath(path)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	m.removeLeftovers(path)
 	_ = m.fs.Remove(m.localMarkPath(depsKey))
 	store := DepsStorePath(m.RepoPath)
 	for dir := filepath.Dir(path); isBelow(dir, store); dir = filepath.Dir(dir) {

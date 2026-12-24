@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"hop.top/git/internal/config"
+	"hop.top/git/internal/filelock"
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/services"
 )
@@ -257,4 +258,28 @@ func (r doctorReport) failedRecords() []doctorRecord {
 		}
 	}
 	return out
+}
+
+// A run installing into the hopspace has no links into it yet, and would go
+// on writing at the old path.
+func TestDoctorFix_HopspaceInUseIsNotMoved(t *testing.T) {
+	for _, name := range []string{"0123456789abcdef.0123456789abcdef.use", "0123456789abcdef.lock", "store.lock"} {
+		t.Run(name, func(t *testing.T) {
+			e := newLockMoveEnv(t)
+			lock := filelock.New(filepath.Join(services.DepsStorePath(e.alt), ".locks", name))
+			held, err := lock.TryAcquire()
+			require.NoError(t, err)
+			require.True(t, held)
+			present := func() bool { return true }
+
+			err = moveUnderHopspaceLocks(e.fs, e.alt, e.alt, e.current, present)
+			require.ErrorIs(t, err, errHopspaceInUse)
+			assert.NoDirExists(t, e.current)
+			assert.FileExists(t, filepath.Join(e.alt, "hop.json"))
+
+			require.NoError(t, lock.Release())
+			require.NoError(t, moveUnderHopspaceLocks(e.fs, e.alt, e.alt, e.current, present))
+			assert.FileExists(t, filepath.Join(e.current, "hop.json"))
+		})
+	}
 }

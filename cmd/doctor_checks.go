@@ -190,6 +190,16 @@ func checkDependencies(fs afero.Fs, hubPath string, opts doctorOpts, r *doctorRe
 		return
 	}
 
+	depsManager.SetLinkScopeLister(func() services.LinkScope {
+		scope := depsSharedScope(fs, hubPath, hopspacePath, hub.Config.Repo)
+		if scope.Unread != "" {
+			output.Warn("cannot tell which shared installs are unused: %s", scope.Unread)
+			r.record(doctorKindWarning, doctorCheckDependencies, hopspacePath,
+				"cannot tell which shared installs are unused: %s", scope.Unread)
+		}
+		return scope
+	})
+
 	issues, err := depsManager.Audit(auditableWorktrees(fs, hub))
 	if err != nil {
 		output.Error("Failed to audit dependencies: %v", err)
@@ -199,7 +209,7 @@ func checkDependencies(fs afero.Fs, hubPath string, opts doctorOpts, r *doctorRe
 
 	if len(issues) == 0 {
 		output.Info("All dependencies are properly configured")
-		reportOrphanedDeps(fs, depsManager, hopspacePath, "  ", r)
+		reportOrphanedDeps(fs, depsManager, auditableWorktrees(fs, hub), hopspacePath, "  ", r)
 		return
 	}
 
@@ -293,7 +303,7 @@ func checkDependencies(fs afero.Fs, hubPath string, opts doctorOpts, r *doctorRe
 		fixDependencies(depsManager, issues, totalReclaimableSize, opts, r)
 	}
 
-	reportOrphanedDeps(fs, depsManager, hopspacePath, "\n  ", r)
+	reportOrphanedDeps(fs, depsManager, auditableWorktrees(fs, hub), hopspacePath, "\n  ", r)
 }
 
 // auditableWorktrees returns the worktree paths of hub, by branch, whose
@@ -441,8 +451,14 @@ func recordDependencyFixes(issues []services.Issue, opts doctorOpts, r *doctorRe
 
 // reportOrphanedDeps prints the orphaned-deps hint. Read-only: reclaiming
 // them is 'git hop env gc', never doctor.
-func reportOrphanedDeps(fs afero.Fs, depsManager *services.DepsManager, hopspacePath, indent string, r *doctorReport) {
-	orphaned := depsManager.Registry.GetOrphaned()
+func reportOrphanedDeps(fs afero.Fs, depsManager *services.DepsManager, worktrees map[string]string, hopspacePath, indent string, r *doctorReport) {
+	// What env gc would list, installs the registry does not record
+	// included.
+	orphaned, _, err := depsManager.GarbageCollect(worktrees, true)
+	if err != nil {
+		output.Warn("Cannot look for orphaned dependencies: %v", err)
+		return
+	}
 	if len(orphaned) == 0 {
 		return
 	}

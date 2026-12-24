@@ -60,3 +60,37 @@ func SetRenameInStoreForTest(fn func(afero.Fs, string, string) error) func() {
 	renameInStore = fn
 	return func() { renameInStore = prev }
 }
+
+// SetRegistryLockForTest replaces how the registry lock is taken, as on a
+// filesystem that answers otherwise, and returns a function that restores
+// it.
+func SetRegistryLockForTest(lock func(filelock.Guard, afero.Fs, func() error) error) func() {
+	prev := lockRegistry
+	lockRegistry = lock
+	return func() { lockRegistry = prev }
+}
+
+// SetSettleForTest replaces the wait before an unparsable registry is read
+// again, and returns a function that restores it.
+func SetSettleForTest(wait func()) func() {
+	prev := settle
+	settle = wait
+	return func() { settle = prev }
+}
+
+// SetLocksSupportedForTest replaces how file lock support is checked, and
+// returns a function that restores it.
+func SetLocksSupportedForTest(check func(string) (bool, error)) func() {
+	prev := locksSupported
+	locksSupported = check
+	return func() { locksSupported = prev }
+}
+
+// SetOnOldLayoutWalkedForTest runs fn between GarbageCollect's walk for
+// old-layout links and its store lock, and returns a function that restores
+// the default.
+func SetOnOldLayoutWalkedForTest(fn func(roots int)) func() {
+	prev := onOldLayoutWalked
+	onOldLayoutWalked = fn
+	return func() { onOldLayoutWalked = prev }
+}

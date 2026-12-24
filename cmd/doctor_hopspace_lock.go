@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -61,6 +62,10 @@ func withHopspaceLocks(fs afero.Fs, dir string, fn func() error) error {
 // move is no longer at the source once the locks are held.
 var errMovedMeanwhile = errors.New("no longer there (moved or removed meanwhile)")
 
+// errHopspaceInUse is moveUnderHopspaceLocks's error for a hopspace whose
+// install locks show a run at work in it.
+var errHopspaceInUse = errors.New("the hopspace is in use")
+
 // moveUnderHopspaceLocks renames from to to while holding the locks of
 // the hopspace at lockDir, which is from or holds it. present reports,
 // under the locks, whether from still holds the data to move.
@@ -69,6 +74,13 @@ func moveUnderHopspaceLocks(fs afero.Fs, lockDir, from, to string, present func(
 	return withHopspaceLocks(fs, lockDir, func() error {
 		if !present() {
 			return errMovedMeanwhile
+		}
+		// An install under way has no links into the hopspace yet, and
+		// would go on writing at the old path.
+		if movesLocks {
+			if why := services.DepsInUse(fs, from); why != "" {
+				return fmt.Errorf("%w: %s", errHopspaceInUse, why)
+			}
 		}
 		if err := moveDirNoClobber(fs, from, to); err != nil {
 			return err
@@ -104,7 +116,7 @@ var doctorGOOS = runtime.GOOS
 // of its own (destination taken, source gone) gets no hint.
 func hintHopspaceMoveFailed(goos, from, to string, err error) {
 	var exists *existsError
-	if goos != "windows" || errors.Is(err, errMovedMeanwhile) || errors.As(err, &exists) {
+	if goos != "windows" || errors.Is(err, errMovedMeanwhile) || errors.Is(err, errHopspaceInUse) || errors.As(err, &exists) {
 		return
 	}
 	output.Hint("On Windows a directory cannot be renamed while a file in it is open,\n"+

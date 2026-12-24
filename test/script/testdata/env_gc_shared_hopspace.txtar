@@ -1,0 +1,62 @@
+# Two --global clones of one repository share a hopspace: env gc and doctor
+# run in one keep what the other's worktrees link, and keep everything while
+# the other cannot be read.
+
+[!unix] skip
+chmod 755 bin/npm
+env PATH=$WORK/bin:$PATH
+
+exec git init -b main src
+cd src
+exec git commit --allow-empty -m init
+exec git checkout -b feat
+cp $WORK/package.json package.json
+cp $WORK/package.json package-lock.json
+exec git add .
+exec git commit -m deps
+exec git checkout main
+cd ..
+exec git clone --bare src origin.git
+exec git-hop --global file://$WORK/origin.git hub1
+exec git-hop --global file://$WORK/origin.git hub2
+cd hub2
+exec git-hop add feat
+exists hops/feat/node_modules/left/index
+
+cd ../hub1
+exec git-hop env gc --no-prompt
+! stdout 'Deleted'
+exists ../hub2/hops/feat/node_modules/left/index
+
+# once nothing is seen to link it, it is unused, unless a hub is unreadable
+rm ../hub2/hops/feat
+cp ../hub2/hop.json ../hop.json.saved
+cp $WORK/broken ../hub2/hop.json
+exec git-hop env gc --no-prompt
+stdout 'Keeping .*/node_modules: the hub .*hub2, which may use it, cannot be read'
+! stdout 'Deleted [1-9]'
+! exec git-hop doctor
+stderr 'cannot be read'
+mv ../hub2 ../moved
+exec git-hop env gc --no-prompt
+stdout 'Keeping .*/node_modules: the hub .*hub2, which may use it, is gone: run git hop prune'
+mv ../moved ../hub2
+cp ../hop.json.saved ../hub2/hop.json
+
+# a broken hub of another repository keeps nothing
+cd ..
+exec git clone --bare src other.git
+exec git-hop --global file://$WORK/other.git hub3
+cp $WORK/broken hub3/hop.json
+cd hub1
+exec git-hop env gc --no-prompt
+stdout 'Deleted 1 orphaned dependencies'
+
+-- bin/npm --
+#!/bin/sh
+mkdir -p node_modules/left
+echo x > node_modules/left/index
+-- package.json --
+{}
+-- broken --
+{
