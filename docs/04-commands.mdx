@@ -776,20 +776,28 @@ one missing from either still counts. A kept hopspace loses the removed
 hub's entries: its worktrees' records in `hop.json` and their ports and
 volumes.
 
-A symlink to the removed hub's directory is that hub too: what was
-recorded under it goes with the hub. A symlink to another hub is that
-other hub. When the path given to `remove` is itself a symlink, the
-worktrees and the link go, and the hub directory it leads to stays and
-counts as a hub that uses the hopspace, whether or not anything records
-it there. A trailing `/` or `/.` on the path makes no difference.
+`<hub-path>` must lead to the hub's own directory. `remove` deletes
+nothing and exits with status 1, `--dry-run` too, when the path:
+
+- is itself a symlink to a hub (with a trailing `/` or `/.` too): pass
+  the real path, which the message names, or delete the link;
+- goes `..` through a symlink, so that read as text it names another
+  directory than it leads to: the message names both.
+
+A symlink among the parent directories (a linked home, `/tmp` on macOS)
+is fine. A symlink to the removed hub's directory is that hub too: what
+was recorded under it goes with the hub. A symlink to another hub is that
+other hub.
 
 A symlink may have led to another hub when something was recorded under
-it. So of what is recorded under a path that is, or goes through, a
-symlink, only the entries of the removed hub's own worktrees go with it:
-those its `hop.json` lists or that are in its directory, and that
-`hop.json` of the hopspace does not also record under the hub's own path.
-The other entries stay, as does the hub's state entry for that path, and
-the hopspace is kept.
+it. So what is recorded under a path that is, or goes through, a symlink
+stays when its worktree is not the removed hub's (listed in its
+`hop.json`, or in its directory), or when that worktree directory is
+recorded under another path of a hub too. Then the hub's state entry for
+that path stays and the hopspace is kept. A worktree that no longer
+exists, recorded by a path that goes through no symlink, goes with the
+hub, as does a `ports.json` or `volumes.json` entry that names no
+worktree.
 
 It is also kept when it cannot be told whether another hub uses it. The
 line naming the hopspace says which hub or file that is, and the hub
@@ -801,7 +809,7 @@ given to `remove` is removed all the same:
   moved, its worktrees still linking into the dependency store.
 - A hub only the hopspace records cannot be read.
 - Under a symlink that now leads to the removed hub, something is
-  recorded for a worktree that is not this hub's.
+  recorded that may not be this hub's (above).
 - A record an earlier release wrote, naming no hub, is of a worktree
   that is there and is neither the removed hub's nor a known hub's (in
   its directory, or listed in its `hop.json`).
@@ -1098,7 +1106,13 @@ data, and with `--all` two more:
 - **Orphan `hop.json` entries** — branch rows in a hub's `hop.json`
   whose worktree directory is gone. These are the rows
   [`git hop status`](#git-hop-status) renders as `State: Missing`;
-  pruning them is what clears the row from the table.
+  pruning them is what clears the row from the table. With the row go
+  that hub's record of the worktree in the hopspace's `hop.json` (a
+  `--global` hub) and its `ports.json` and `volumes.json` entries,
+  freeing the ports. Volume data is never deleted: it stays where it is.
+  When a `volumes.json` entry is the only record of where some of it is
+  (a directory outside the hopspace's `volumes/` and `basePath`), the
+  entries are kept.
 - **Repair backups older than retention** — `repair-*` snapshot
   directories created by `git hop repair`, older than
   `hop.repair.backupRetention` (default `720h` = 30 days), in the hub's
