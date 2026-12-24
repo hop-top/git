@@ -25,6 +25,11 @@ func tryFlock(f *os.File) (bool, error) {
 	return false, err
 }
 
+// unsupported reports a lock call the filesystem does not implement.
+func unsupported(err error) bool {
+	return errors.Is(err, errors.ErrUnsupported) || errors.Is(err, windows.ERROR_INVALID_FUNCTION)
+}
+
 // tryFlockShared is tryFlock for a shared lock.
 func tryFlockShared(f *os.File) (bool, error) {
 	ol := new(windows.Overlapped)

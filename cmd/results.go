@@ -26,7 +26,7 @@ import (
 
 // resultSchemaVersion is the MAJOR.MINOR of the result shapes below.
 // Bump MINOR for additive fields, MAJOR for renames and removals.
-const resultSchemaVersion = "1.14"
+const resultSchemaVersion = "1.15"
 
 // addResult is the result of `git hop add`. Under --dry-run it is the
 // result the add would produce, and carries dry_run.
@@ -122,7 +122,7 @@ type pruneRecord struct {
 // envGCRecord is one orphaned dependency directory `git hop env gc`
 // deleted or, with --dry-run, would delete.
 type envGCRecord struct {
-	Action   string `json:"action" yaml:"action" table:"action" jsonschema:"enum=deleted,enum=would-delete,description=deleted; would-delete under --dry-run"`
+	Action   string `json:"action" yaml:"action" table:"action" jsonschema:"enum=deleted,enum=would-delete,enum=kept,description=deleted; would-delete under --dry-run; kept when another git-hop run is using it or the dependency store, or that cannot be checked"`
 	Key      string `json:"key" yaml:"key" table:"key" jsonschema:"description=Dependency key: its path under the hopspace deps store (<lockfile hash>/<deps dir>; <deps dir>.<lockfile hash> for an install an earlier release made); for a store an earlier release left under the data home, its path there (<name>/deps); for a compose override cache, its path under the cache directory (<org>/<repo>/...)"`
 	Size     int64  `json:"size" yaml:"size" table:"size" jsonschema:"description=Size in bytes"`
 	LastUsed string `json:"last_used" yaml:"last_used" table:"last_used" jsonschema:"description=When a worktree last used it (RFC 3339 in UTC); empty when unknown"`

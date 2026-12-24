@@ -23,6 +23,13 @@ func tryFlock(f *os.File) (bool, error) {
 	return false, err
 }
 
+// unsupported reports a lock call the filesystem does not implement.
+// ENOTSUP, EOPNOTSUPP and ENOSYS match errors.ErrUnsupported; ENOLCK is
+// what an NFS mount without a lock service returns.
+func unsupported(err error) bool {
+	return errors.Is(err, errors.ErrUnsupported) || errors.Is(err, unix.ENOLCK)
+}
+
 // tryFlockShared is tryFlock for a shared lock.
 func tryFlockShared(f *os.File) (bool, error) {
 	err := unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB)

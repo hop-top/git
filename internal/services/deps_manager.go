@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,8 +25,15 @@ type DepsManager struct {
 	trash           *Trash
 	linkScope       []string // see SetLinkScope
 	linkScopeSet    bool
-	skipped         int     // installs not run: see SetUpWorktree
-	unfixed         []Issue // see Unfixed
+	skipped         int                      // installs not run: see SetUpWorktree
+	busy            int                      // installs left to another run: see Busy
+	leftBusy        []Issue                  // see LeftBusy
+	settled         []Issue                  // see Settled
+	kept            []KeptInstall            // see Kept
+	busyNames       []string                 // managers Busy counts
+	warnedUnlocked  bool                     // see lockFile
+	listWorktrees   func() map[string]string // see SetWorktreeLister
+	unfixed         []Issue                  // see Unfixed
 }
 
 // IssueType represents the type of dependency issue
@@ -58,6 +66,9 @@ const (
 	// IssueSupersededLink: a link to a store install left by a manager
 	// another now supersedes (dropSuperseded).
 	IssueSupersededLink IssueType = "superseded_link"
+	// IssueInstalling: another run is installing into the DepsDir, so
+	// what it holds cannot be judged.
+	IssueInstalling IssueType = "installing"
 )
 
 // Severity classifies how much attention an Issue deserves.
@@ -83,7 +94,7 @@ const (
 // refreshes them in place. And single links to the current install: the
 // next install converts them to the per-entry layout.
 func (t IssueType) Severity() Severity {
-	if t == IssueStaleSymlink || t == IssueOldLayout || t == IssueStaleLocal || t == IssueSingleLink || t == IssueMissingTool {
+	if t == IssueStaleSymlink || t == IssueOldLayout || t == IssueStaleLocal || t == IssueSingleLink || t == IssueMissingTool || t == IssueInstalling {
 		return SeverityWarning
 	}
 	return SeverityError
@@ -107,6 +118,12 @@ type Issue struct {
 	Missing []string
 	// Tool is the program an IssueMissingTool is missing.
 	Tool string
+	// Cause says what keeps the DepsDir from being checked
+	// (IssueInstalling) or kept Fix off it (LeftBusy).
+	Cause LockCause
+	// LockError says why it cannot be told whether a run is installing
+	// (IssueInstalling); empty when one is.
+	LockError string
 	// Unfinished marks an IssueStaleLocal whose install was interrupted.
 	Unfinished bool
 }
@@ -252,6 +269,13 @@ func (m *DepsManager) ensurePMDeps(worktreePath, branch string, pm PackageManage
 	}
 
 	err = m.linkDeps(worktreePath, branch, *resolvedPM, hash, lockfilePath)
+	if _, locked := lockCause(err); locked {
+		m.skipped++
+		m.busy++
+		m.busyNames = append(m.busyNames, pm.Name)
+		output.Warn("skipped %s dependencies: %v", pm.Name, err)
+		return nil
+	}
 	if errors.Is(err, ErrBinaryNotFound) {
 		if binary, ok := resolvedPM.missingBinary(); ok {
 			m.skipped++
@@ -598,7 +622,7 @@ func (m *DepsManager) Audit(worktrees map[string]string) ([]Issue, error) {
 
 // Fix repairs dependency issues
 func (m *DepsManager) Fix(issues []Issue, force bool) error {
-	m.unfixed = nil
+	m.unfixed, m.leftBusy, m.settled = nil, nil, nil
 	for _, issue := range issues {
 		// Defence in depth: Audit already filters these out, but Fix is
 		// exported and may be handed an issue list assembled elsewhere or
@@ -621,7 +645,7 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 				return err
 			}
 			continue
-		case IssueLocalFolder, IssueBrokenSymlink, IssueStaleSymlink, IssueOldLayout, IssueMissingDeps, IssueDamagedInstall, IssueStaleLocal, IssueNeedsLocal, IssueEntryLinks, IssueSingleLink:
+		case IssueInstalling, IssueLocalFolder, IssueBrokenSymlink, IssueStaleSymlink, IssueOldLayout, IssueMissingDeps, IssueDamagedInstall, IssueStaleLocal, IssueNeedsLocal, IssueEntryLinks, IssueSingleLink:
 		default:
 			continue
 		}
@@ -629,7 +653,23 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 		// only to replace it, putting the link back if the install fails.
 		lockfilePath, _ := issue.PM.FindLockfile(m.fs, issue.WorktreePath)
 		resolvedPM := ResolveInstallCmd(issue.PM, m.HopspaceConfig, issue.Branch)
-		err := m.linkDeps(issue.WorktreePath, issue.Branch, *resolvedPM, issue.ExpectedHash, lockfilePath)
+		needed := func() bool {
+			_, ok := m.judgeDeps(issue.Branch, issue.WorktreePath, issue.PM, false)
+			return ok
+		}
+		err := m.linkDepsIf(needed, issue.WorktreePath, issue.Branch, *resolvedPM, issue.ExpectedHash, lockfilePath)
+		if errors.Is(err, errSettled) {
+			output.Info("  %s: %s needs no repair any more", issue.Branch, issue.PM.DepsDir)
+			m.settled = append(m.settled, issue)
+			continue
+		}
+		// A lock held or unreadable stops this repair only.
+		if cause, locked := lockCause(err); locked {
+			output.Warn("%s: %s left alone: %v", issue.Branch, issue.PM.DepsDir, err)
+			issue.Cause, issue.LockError = cause, err.Error()
+			m.leftBusy = append(m.leftBusy, issue)
+			continue
+		}
 		// A missing program stops this repair only.
 		if errors.Is(err, ErrBinaryNotFound) {
 			output.Warn("%s: %s not repaired: %v", issue.Branch, issue.PM.DepsDir, err)
@@ -650,17 +690,61 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 	return nil
 }
 
+// Busy returns how many installs EnsureDeps left alone for a lock.
+func (m *DepsManager) Busy() int { return m.busy }
+
+// BusyManagers names the package managers Busy counts.
+func (m *DepsManager) BusyManagers() []string { return m.busyNames }
+
+// Settled returns the issues the last Fix found already repaired, by
+// another run.
+func (m *DepsManager) Settled() []Issue { return m.settled }
+
+// LeftBusy returns the issues the last Fix left alone for a lock: Cause and
+// LockError say why.
+func (m *DepsManager) LeftBusy() []Issue { return m.leftBusy }
+
 // Unfixed returns the issues the last Fix could not repair for want of a
 // program.
 func (m *DepsManager) Unfixed() []Issue { return m.unfixed }
 
 // GarbageCollect removes orphaned dependencies.
 // worktrees is a map of branchName → worktreePath.
+//
+// An install another run is installing or linking is kept (Kept). Removal
+// holds the store lock and looks for links again under it, in worktrees
+// and in those SetWorktreeLister lists: a run may have linked one since
+// worktrees was made.
 func (m *DepsManager) GarbageCollect(worktrees map[string]string, dryRun bool) ([]string, int64, error) {
+	m.kept = nil
+	if !dryRun {
+		unlock, err := m.lockStore("another git-hop run")
+		if err != nil {
+			return nil, 0, err
+		}
+		defer unlock()
+		if m.listWorktrees != nil {
+			worktrees = unionWorktrees(worktrees, m.listWorktrees())
+		}
+	}
+	// Asked before the links are looked for: a run lays its links, then
+	// releases its use lock, so one that finishes in between is seen
+	// linking. The other way round it would be seen as neither.
+	uses, usesErr := m.installUses()
 	orphaned, err := m.orphaned(worktrees)
 	if err != nil {
 		return nil, 0, err
 	}
+	orphaned = slices.DeleteFunc(orphaned, func(key string) bool {
+		reason := uses[keyID(key)]
+		if usesErr != nil {
+			reason = fmt.Sprintf("cannot tell whether a run is using it: %v", usesErr)
+		}
+		if reason != "" {
+			m.kept = append(m.kept, KeptInstall{Key: key, Reason: reason})
+		}
+		return reason != ""
+	})
 	var totalSize int64
 
 	// Calculate sizes
@@ -687,6 +771,34 @@ func (m *DepsManager) GarbageCollect(worktrees map[string]string, dryRun bool) (
 
 	return orphaned, totalSize, nil
 }
+
+// unionWorktrees returns every path of both listings, by branch: a branch
+// may be at another path in the later one, and both are looked through.
+func unionWorktrees(earlier, later map[string]string) map[string]string {
+	all := map[string]string{}
+	maps.Copy(all, later)
+	for branch, path := range earlier {
+		if other, ok := all[branch]; ok && other != path {
+			branch = path
+		}
+		all[branch] = path
+	}
+	return all
+}
+
+// KeptInstall is an unlinked install GarbageCollect left in the store.
+type KeptInstall struct {
+	Key    string
+	Reason string
+}
+
+// Kept returns the unlinked installs the last GarbageCollect left because
+// a run was installing or linking them, or might have been.
+func (m *DepsManager) Kept() []KeptInstall { return m.kept }
+
+// SetWorktreeLister gives GarbageCollect a way to list, by branch, the
+// worktrees there are when it removes installs.
+func (m *DepsManager) SetWorktreeLister(list func() map[string]string) { m.listWorktrees = list }
 
 // getDepsPath returns where depsKey is installed in this hopspace's store.
 func (m *DepsManager) getDepsPath(depsKey string) string {
