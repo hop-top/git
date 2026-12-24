@@ -28,9 +28,6 @@ func (m *DepsManager) auditDeps(branch, worktreePath string, pm PackageManager) 
 	}
 
 	symlinkPath := filepath.Join(worktreePath, pm.DepsDir)
-	if m.userEnvironment(symlinkPath, pm) {
-		return Issue{}, false
-	}
 	expectedDepsKey := pm.GetDepsKey(expectedHash)
 	expectedDepsPath := m.getDepsPath(expectedDepsKey)
 	issue := Issue{
@@ -39,6 +36,14 @@ func (m *DepsManager) auditDeps(branch, worktreePath string, pm PackageManager) 
 		PM:           pm,
 		ExpectedHash: expectedHash,
 		DepsKey:      expectedDepsKey,
+	}
+	// Asked first: a half-made directory would pass for a broken one.
+	if m.installRunning(symlinkPath) {
+		issue.Type = IssueInstalling
+		return issue, true
+	}
+	if m.userEnvironment(symlinkPath, pm) {
+		return Issue{}, false
 	}
 
 	// A link is read first: afero.Exists follows links and reports a

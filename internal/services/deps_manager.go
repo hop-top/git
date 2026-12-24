@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,8 +25,12 @@ type DepsManager struct {
 	trash           *Trash
 	linkScope       []string // see SetLinkScope
 	linkScopeSet    bool
-	skipped         int     // installs not run: see SetUpWorktree
-	unfixed         []Issue // see Unfixed
+	skipped         int                      // installs not run: see SetUpWorktree
+	busy            int                      // installs left to another run: see Busy
+	leftBusy        []Issue                  // see LeftBusy
+	kept            []string                 // see Kept
+	listWorktrees   func() map[string]string // see SetWorktreeLister
+	unfixed         []Issue                  // see Unfixed
 }
 
 // IssueType represents the type of dependency issue
@@ -58,6 +63,9 @@ const (
 	// IssueSupersededLink: a link to a store install left by a manager
 	// another now supersedes (dropSuperseded).
 	IssueSupersededLink IssueType = "superseded_link"
+	// IssueInstalling: another run is installing into the DepsDir, so
+	// what it holds cannot be judged.
+	IssueInstalling IssueType = "installing"
 )
 
 // Severity classifies how much attention an Issue deserves.
@@ -83,7 +91,7 @@ const (
 // refreshes them in place. And single links to the current install: the
 // next install converts them to the per-entry layout.
 func (t IssueType) Severity() Severity {
-	if t == IssueStaleSymlink || t == IssueOldLayout || t == IssueStaleLocal || t == IssueSingleLink || t == IssueMissingTool {
+	if t == IssueStaleSymlink || t == IssueOldLayout || t == IssueStaleLocal || t == IssueSingleLink || t == IssueMissingTool || t == IssueInstalling {
 		return SeverityWarning
 	}
 	return SeverityError
@@ -247,6 +255,12 @@ func (m *DepsManager) ensurePMDeps(worktreePath, branch string, pm PackageManage
 	}
 
 	err = m.linkDeps(worktreePath, branch, *resolvedPM, hash, lockfilePath)
+	if errors.Is(err, ErrDepsBusy) {
+		m.skipped++
+		m.busy++
+		output.Warn("skipped %s dependencies: %v", pm.Name, err)
+		return nil
+	}
 	if errors.Is(err, ErrBinaryNotFound) {
 		if binary, ok := resolvedPM.missingBinary(); ok {
 			m.skipped++
@@ -593,7 +607,7 @@ func (m *DepsManager) Audit(worktrees map[string]string) ([]Issue, error) {
 
 // Fix repairs dependency issues
 func (m *DepsManager) Fix(issues []Issue, force bool) error {
-	m.unfixed = nil
+	m.unfixed, m.leftBusy = nil, nil
 	for _, issue := range issues {
 		// Defence in depth: Audit already filters these out, but Fix is
 		// exported and may be handed an issue list assembled elsewhere or
@@ -610,7 +624,7 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 				return err
 			}
 			continue
-		case IssueLocalFolder, IssueBrokenSymlink, IssueStaleSymlink, IssueOldLayout, IssueMissingDeps, IssueDamagedInstall, IssueStaleLocal, IssueNeedsLocal, IssueEntryLinks, IssueSingleLink:
+		case IssueInstalling, IssueLocalFolder, IssueBrokenSymlink, IssueStaleSymlink, IssueOldLayout, IssueMissingDeps, IssueDamagedInstall, IssueStaleLocal, IssueNeedsLocal, IssueEntryLinks, IssueSingleLink:
 		default:
 			continue
 		}
@@ -619,6 +633,12 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 		lockfilePath, _ := issue.PM.FindLockfile(m.fs, issue.WorktreePath)
 		resolvedPM := ResolveInstallCmd(issue.PM, m.HopspaceConfig, issue.Branch)
 		err := m.linkDeps(issue.WorktreePath, issue.Branch, *resolvedPM, issue.ExpectedHash, lockfilePath)
+		// Another run still installing stops this repair only.
+		if errors.Is(err, ErrDepsBusy) {
+			output.Warn("%s: %s left alone: %v", issue.Branch, issue.PM.DepsDir, err)
+			m.leftBusy = append(m.leftBusy, issue)
+			continue
+		}
 		// A missing program stops this repair only.
 		if errors.Is(err, ErrBinaryNotFound) {
 			output.Warn("%s: %s not repaired: %v", issue.Branch, issue.PM.DepsDir, err)
@@ -639,17 +659,50 @@ func (m *DepsManager) Fix(issues []Issue, force bool) error {
 	return nil
 }
 
+// Busy returns how many installs EnsureDeps left to another run.
+func (m *DepsManager) Busy() int { return m.busy }
+
+// LeftBusy returns the issues the last Fix left to a run still installing.
+func (m *DepsManager) LeftBusy() []Issue { return m.leftBusy }
+
 // Unfixed returns the issues the last Fix could not repair for want of a
 // program.
 func (m *DepsManager) Unfixed() []Issue { return m.unfixed }
 
 // GarbageCollect removes orphaned dependencies.
 // worktrees is a map of branchName → worktreePath.
+//
+// An install another run is installing or linking is kept (Kept). Removal
+// holds the store lock and looks for links again under it, in worktrees
+// and in those SetWorktreeLister lists: a run may have linked one since
+// worktrees was made.
 func (m *DepsManager) GarbageCollect(worktrees map[string]string, dryRun bool) ([]string, int64, error) {
+	m.kept = nil
+	if !dryRun {
+		unlock, err := m.lockStore()
+		if err != nil {
+			return nil, 0, err
+		}
+		defer unlock()
+		if m.listWorktrees != nil {
+			all := m.listWorktrees()
+			maps.Copy(all, worktrees)
+			worktrees = all
+		}
+	}
+	// Probed before the links are looked for, so a run that finishes in
+	// between is seen as one or the other.
 	orphaned, err := m.orphaned(worktrees)
 	if err != nil {
 		return nil, 0, err
 	}
+	orphaned = slices.DeleteFunc(orphaned, func(key string) bool {
+		inUse := m.installInUse(key)
+		if inUse {
+			m.kept = append(m.kept, key)
+		}
+		return inUse
+	})
 	var totalSize int64
 
 	// Calculate sizes
@@ -676,6 +729,14 @@ func (m *DepsManager) GarbageCollect(worktrees map[string]string, dryRun bool) (
 
 	return orphaned, totalSize, nil
 }
+
+// Kept returns the unlinked installs the last GarbageCollect left because
+// a run was installing or linking them.
+func (m *DepsManager) Kept() []string { return m.kept }
+
+// SetWorktreeLister gives GarbageCollect a way to list, by branch, the
+// worktrees there are when it removes installs.
+func (m *DepsManager) SetWorktreeLister(list func() map[string]string) { m.listWorktrees = list }
 
 // getDepsPath returns where depsKey is installed in this hopspace's store.
 func (m *DepsManager) getDepsPath(depsKey string) string {

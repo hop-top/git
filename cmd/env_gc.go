@@ -1,15 +1,19 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/spf13/afero"
 	"github.com/spf13/cobra"
 	"hop.top/git/internal/config"
+	"hop.top/git/internal/git"
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
 	"hop.top/git/internal/services"
@@ -37,6 +41,8 @@ This command:
 It also removes the dependency stores earlier releases kept under the
 data home, once no worktree of any hub git-hop knows of links into them,
 and the cached compose overrides no worktree of any such hub uses.
+
+An install another git-hop run is installing or linking is kept.
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --no-prompt (or --force) to skip the confirmation prompt; without it a
@@ -89,10 +95,17 @@ silently cancelling.`,
 			depsManager.SetLinkScope(scope)
 		}
 
+		// Listed again when removing: a run may have added a worktree since.
+		depsManager.SetWorktreeLister(func() map[string]string { return gcWorktrees(fs, hubPath) })
+
 		// Run garbage collection
 		orphaned, totalSize, err := depsManager.GarbageCollect(worktrees, true)
 		if err != nil {
 			output.Fatal("Failed to run garbage collection: %v", err)
+		}
+
+		for _, depsKey := range depsManager.Kept() {
+			output.Info("  Keeping %s: another git-hop run is installing or linking it", depsKey)
 		}
 
 		// Sizes and last use are read now: once deleted, neither is left
@@ -187,8 +200,15 @@ silently cancelling.`,
 		if len(orphaned) > 0 {
 			output.Info("\nDeleting orphaned dependencies...")
 			orphaned, totalSize, err = depsManager.GarbageCollect(worktrees, false)
-			if err != nil {
+			switch {
+			case errors.Is(err, services.ErrDepsBusy):
+				// The rest of the collection does not need the store.
+				output.Warn("Kept orphaned dependencies: %v", err)
+			case err != nil:
 				output.Fatal("Failed to delete orphaned dependencies: %v", err)
+			}
+			for _, depsKey := range depsManager.Kept() {
+				output.Info("  Keeping %s: another git-hop run is installing or linking it", depsKey)
 			}
 			deleted = deletedEnvGCRecords(records, orphaned, hopspacePath)
 			output.Info("Deleted %d orphaned dependencies", len(orphaned))
@@ -222,6 +242,30 @@ silently cancelling.`,
 		totalSizeMB = float64(totalSize) / 1024 / 1024
 		output.Info("Reclaimed %.1fMB", totalSizeMB)
 	},
+}
+
+// gcWorktrees lists the worktrees env gc looks for links in as it removes
+// installs: the hub's, and any git has that hop.json does not record yet,
+// as one git hop add is still setting up.
+func gcWorktrees(fs afero.Fs, hubPath string) map[string]string {
+	worktrees := map[string]string{}
+	if hub, err := hop.LoadHub(fs, hubPath); err == nil {
+		worktrees = auditableWorktrees(fs, hub)
+	}
+	out, err := git.New().WorktreeListPorcelain(hubPath)
+	if err != nil {
+		output.Warn("Cannot list git's worktrees: %v", err)
+		return worktrees
+	}
+	for _, wt := range hop.ParseWorktreeListPorcelain(out) {
+		if !wt.Bare && hop.WorktreeAt(fs, wt.Path) == hop.WorktreePresent {
+			// Keyed by path: it has no hub branch name to go by.
+			if !slices.Contains(slices.Collect(maps.Values(worktrees)), wt.Path) {
+				worktrees[wt.Path] = wt.Path
+			}
+		}
+	}
+	return worktrees
 }
 
 // envGCRecords describes the orphaned dependency directories as the

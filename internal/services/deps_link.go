@@ -26,7 +26,19 @@ import (
 // package manager updates it in place. If the install or the links then
 // fail, what was taken down is put back (restoreAfterFailure), so a failed
 // attempt leaves the worktree linked as it was.
+//
+// Only one run at a time does this for a worktree's DepsDir
+// (lockInstall); ErrDepsBusy when another still is after the wait.
 func (m *DepsManager) linkDeps(worktreePath, branch string, pm PackageManager, hash, lockfilePath string) error {
+	unlock, err := m.lockInstall(filepath.Join(worktreePath, pm.DepsDir), pm.GetDepsKey(hash))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return m.linkDepsLocked(worktreePath, branch, pm, hash, lockfilePath)
+}
+
+func (m *DepsManager) linkDepsLocked(worktreePath, branch string, pm PackageManager, hash, lockfilePath string) error {
 	depsKey := pm.GetDepsKey(hash)
 	depsPath := m.getDepsPath(depsKey)
 	depsDir := filepath.Join(worktreePath, pm.DepsDir)

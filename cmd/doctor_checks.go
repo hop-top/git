@@ -247,6 +247,9 @@ func checkDependencies(fs afero.Fs, hubPath string, opts doctorOpts, r *doctorRe
 		case services.IssueMissingTool:
 			msg = fmt.Sprintf("missing %s: %s not found in PATH", issue.PM.DepsDir, issue.Tool)
 			output.Warn("  %s: %s", issue.Branch, msg)
+		case services.IssueInstalling:
+			msg = fmt.Sprintf("another git-hop run is installing %s", issue.PM.DepsDir)
+			output.Warn("  %s: %s", issue.Branch, msg)
 		case services.IssueSupersededLink:
 			msg = fmt.Sprintf("%s links to shared install %s from %s, which another lockfile supersedes; --fix removes the links", issue.PM.DepsDir, issue.TargetName(), issue.PM.LockFiles[0])
 			output.Error("  %s: %s", issue.Branch, msg)
@@ -309,6 +312,10 @@ func fixDependencies(depsManager *services.DepsManager, issues []services.Issue,
 	if !opts.mutating() {
 		// A preview must give the verdict the real run will.
 		issues = slices.DeleteFunc(issues, func(i services.Issue) bool {
+			// The run installing it will have left nothing to repair.
+			if i.Type == services.IssueInstalling {
+				return true
+			}
 			tool, unrepairable := depsManager.Unrepairable(i)
 			if unrepairable {
 				i.Tool = tool
@@ -336,6 +343,19 @@ func fixDependencies(depsManager *services.DepsManager, issues []services.Issue,
 		output.Error("Failed to fix some issues: %v", err)
 		r.failed(doctorCheckDependencies, depsManager.RepoPath, "fix dependency issues: %v", err)
 		return
+	}
+	// Left to a run still installing: not repaired here, and not a failure.
+	for _, busy := range depsManager.LeftBusy() {
+		i := slices.IndexFunc(issues, func(i services.Issue) bool {
+			return i.WorktreePath == busy.WorktreePath && i.PM.Name == busy.PM.Name
+		})
+		if i < 0 {
+			continue
+		}
+		if issues[i].Type == services.IssueLocalFolder {
+			reclaimable -= issues[i].Size
+		}
+		issues = slices.Delete(issues, i, i+1)
 	}
 	for _, unfixed := range depsManager.Unfixed() {
 		// doctor counts an issue resolved by any repair of its branch,
