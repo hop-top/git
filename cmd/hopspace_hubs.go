@@ -1,8 +1,9 @@
 package cmd
 
 import (
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 
 	"github.com/spf13/afero"
 
@@ -15,10 +16,18 @@ import (
 // worktrees of, or one state records.
 type hopspaceHub struct {
 	path string
-	// repo and recorded are state's entry of the hub, both nil when only
-	// the hopspace records it.
-	repo     *state.RepositoryState
-	recorded *state.HubState
+	// named is set when the hopspace's records name the hub.
+	named bool
+	// recorded is state's entries of the hub, none when only the
+	// hopspace records it. There can be several: a repository that had a
+	// hub at the same path may still list it.
+	recorded []hubEntry
+}
+
+// hubEntry is an entry of a hub in state, and the repository listing it.
+type hubEntry struct {
+	repo *state.RepositoryState
+	hub  *state.HubState
 }
 
 // hopspaceHubs lists the hubs that may use the hopspace at hopspacePath,
@@ -29,51 +38,52 @@ type hopspaceHub struct {
 func hopspaceHubs(fs afero.Fs, st *state.State, hopspacePath, skip string, want func(*state.RepositoryState, *state.HubState) bool) ([]hopspaceHub, []config.HopspaceBranch, error) {
 	var hubs []hopspaceHub
 	seen := []string{skip}
-	add := func(h hopspaceHub) {
-		if !containsPath(seen, h.path) {
-			seen = append(seen, h.path)
-			hubs = append(hubs, h)
+	add := func(path string, named bool) {
+		if !containsPath(seen, path) {
+			seen = append(seen, path)
+			hubs = append(hubs, hopspaceHub{path: path, named: named, recorded: hubEntriesAt(st, path)})
 		}
 	}
 
 	var records []config.HopspaceBranch
 	hs, err := hop.LoadHopspace(fs, hopspacePath)
 	if err == nil {
-		keys := make([]string, 0, len(hs.Config.Branches))
-		for k := range hs.Config.Branches {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		for _, k := range slices.Sorted(maps.Keys(hs.Config.Branches)) {
 			rec := hs.Config.Branches[k]
 			records = append(records, rec)
 			if rec.Hub != "" {
-				repo, recorded := stateHubAt(st, rec.Hub)
-				add(hopspaceHub{path: rec.Hub, repo: repo, recorded: recorded})
+				add(rec.Hub, true)
 			}
 		}
 	}
 
-	for _, repo := range st.Repositories {
-		for _, h := range repo.Hubs {
-			if h != nil && want(repo, h) {
-				add(hopspaceHub{path: h.Path, repo: repo, recorded: h})
-			}
+	for _, h := range allHubEntries(st) {
+		if want(h.repo, h.hub) {
+			add(h.hub.Path, false)
 		}
 	}
 	return hubs, records, err
 }
 
-// stateHubAt returns st's entry of the hub at path, in any repository.
-func stateHubAt(st *state.State, path string) (*state.RepositoryState, *state.HubState) {
-	for _, repo := range st.Repositories {
+// allHubEntries returns every hub entry of st, by repository ID.
+func allHubEntries(st *state.State) []hubEntry {
+	var out []hubEntry
+	for _, id := range slices.Sorted(maps.Keys(st.Repositories)) {
+		repo := st.Repositories[id]
 		for _, h := range repo.Hubs {
-			if h != nil && state.SamePath(h.Path, path) {
-				return repo, h
+			if h != nil {
+				out = append(out, hubEntry{repo: repo, hub: h})
 			}
 		}
 	}
-	return nil, nil
+	return out
+}
+
+// hubEntriesAt returns st's entries of the hub at path.
+func hubEntriesAt(st *state.State, path string) []hubEntry {
+	return slices.DeleteFunc(allHubEntries(st), func(h hubEntry) bool {
+		return !state.SamePath(h.hub.Path, path)
+	})
 }
 
 // hopspaceRecordsPath is the file a hopspace records its worktrees in.

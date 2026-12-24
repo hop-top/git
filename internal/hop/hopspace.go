@@ -135,12 +135,14 @@ func (h *Hopspace) Update(hubPath string, fn func(cfg *config.HopspaceConfig) er
 // RegisterBranch records the worktree at worktreePath, on branch, of the
 // hub at hubPath (HopspaceKey). The entry's other members carry over.
 func (h *Hopspace) RegisterBranch(hubPath, branch, worktreePath string) error {
+	renames := make(map[string]string)
 	return h.Update(hubPath, func(cfg *config.HopspaceConfig) error {
 		key := HopspaceKey(h.Path, hubPath, worktreePath, branch)
 		if old, _, ok := findEntry(cfg, h.Path, hubPath, branch, worktreePath); ok && old != key {
-			// The same worktree under another spelling of its path.
-			cfg.Branches[key] = cfg.Branches[old]
-			delete(cfg.Branches, old)
+			// The same worktree under another spelling of its path, or
+			// still under its branch.
+			cfg.Branches[key] = takeEntry(cfg, h.Path, hubPath, old)
+			renames[old] = key
 		}
 		entry := cfg.Branches[key]
 		entry.Exists = true
@@ -152,7 +154,7 @@ func (h *Hopspace) RegisterBranch(hubPath, branch, worktreePath string) error {
 		}
 		cfg.Branches[key] = entry
 		return nil
-	})
+	}, config.RenamedBranches(renames))
 }
 
 // UnregisterBranch removes the record of the worktree at worktreePath, on
@@ -165,7 +167,7 @@ func (h *Hopspace) UnregisterBranch(hubPath, branch, worktreePath string) error 
 			// Not recorded: already cleaned up, or only ever in the hub.
 			return errUnchanged
 		}
-		delete(cfg.Branches, key)
+		takeEntry(cfg, h.Path, hubPath, key)
 		return nil
 	})
 }
@@ -175,17 +177,17 @@ func (h *Hopspace) UnregisterBranch(hubPath, branch, worktreePath string) error 
 func (h *Hopspace) RenameBranch(hubPath, oldBranch, newBranch, oldPath, newPath string) error {
 	renames := make(map[string]string)
 	return h.Update(hubPath, func(cfg *config.HopspaceConfig) error {
-		key, entry, ok := findEntry(cfg, h.Path, hubPath, oldBranch, oldPath)
+		key, _, ok := findEntry(cfg, h.Path, hubPath, oldBranch, oldPath)
 		if !ok {
 			// Not in hopspace: silently skip, as UnregisterBranch does.
 			return errUnchanged
 		}
 		newKey := HopspaceKey(h.Path, hubPath, newPath, newBranch)
+		entry := takeEntry(cfg, h.Path, hubPath, key)
 		entry.Path = newPath
 		if entry.Branch != "" {
 			entry.Branch = newBranch
 		}
-		delete(cfg.Branches, key)
 		cfg.Branches[newKey] = entry
 		renames[key] = newKey
 		return nil

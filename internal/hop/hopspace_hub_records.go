@@ -17,7 +17,7 @@ func (h *Hopspace) HubRecords(hubPath string) []string {
 		return nil
 	}
 	cfg := &config.HopspaceConfig{Branches: maps.Clone(h.Config.Branches)}
-	migrateSharedEntries(cfg, worktreeOwner(h.fs, hubPath))
+	migrateSharedEntries(cfg, worktreeOwner(h.fs, hubPath), worktreeGone(h.fs))
 	var keys []string
 	for _, k := range sortedEntryKeys(cfg.Branches) {
 		if !isBranchKey(k) && recordOfHub(cfg.Branches[k], hubPath) {

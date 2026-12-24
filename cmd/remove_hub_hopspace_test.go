@@ -36,7 +36,14 @@ func sharedHopspaceFixture(t *testing.T, fs afero.Fs, hubs map[string]bool) stri
 	hopspacePath := hop.GetHopspacePath(hop.GetGitHopDataHome(), hop.RepoRef{Org: "test", Repo: "repo"})
 	_, err := hop.InitHopspace(fs, hopspacePath, "git@github.com:test/repo.git", "test", "repo", "main")
 	require.NoError(t, err)
+	sharedHopspaceState(t, fs, hubs)
+	return hopspacePath
+}
 
+// sharedHopspaceState writes a state recording hubs (path -> global?) as
+// the hubs of test/repo.
+func sharedHopspaceState(t *testing.T, fs afero.Fs, hubs map[string]bool) {
+	t.Helper()
 	st := stateWithHub("/unused")
 	repo := st.Repositories["github.com/test/repo"]
 	repo.Hubs = nil
@@ -48,7 +55,6 @@ func sharedHopspaceFixture(t *testing.T, fs afero.Fs, hubs map[string]bool) stri
 		repo.Hubs = append(repo.Hubs, &state.HubState{Path: path, Mode: mode})
 	}
 	require.NoError(t, state.SaveState(fs, st))
-	return hopspacePath
 }
 
 // Two --global hubs of one repository share the data-home hopspace.
@@ -109,7 +115,7 @@ func TestPreviewRemoveHub_SaysWhetherHopspaceIsKept(t *testing.T) {
 
 // Which hubs use the hopspace is decided by each hub's own marker, as
 // hop.ResolveHopspacePath does. A hub state records but whose directory
-// is gone uses nothing; a local hub does not use the data-home hopspace,
+// is gone, and no record of the hopspace names, uses nothing; a local hub does not use the data-home hopspace,
 // and removing one must not delete it from under a global hub either.
 func TestRemoveHub_HopspaceUsers(t *testing.T) {
 	t.Run("recorded hub whose directory is gone", func(t *testing.T) {

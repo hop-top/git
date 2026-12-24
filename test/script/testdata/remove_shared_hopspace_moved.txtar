@@ -1,0 +1,41 @@
+# Removing a --global hub keeps the shared hopspace while another, moved
+# away from where state.json and the hopspace record it, may use it.
+# 'git hop prune' forgets that hub; 'git hop doctor --fix' does when
+# state.json has lost it.
+
+[!unix] skip
+
+exec git init -b main src
+cd src
+exec git commit --allow-empty -m init
+cd ..
+exec git clone --bare src origin.git
+exec git-hop --global file://$WORK/origin.git hub1
+exec git-hop --global file://$WORK/origin.git hub2
+exec git-hop --global file://$WORK/origin.git hub3
+mv hub2 moved
+
+exec git-hop remove --no-prompt $WORK/hub1
+stdout 'Keeping hopspace data at .*: still used by .*hub3'
+exec git-hop remove --no-prompt $WORK/hub3
+stdout 'Keeping hopspace data at .*: the hub .*hub2, which may use it, is gone'
+stderr 'hint: if that hub was deleted, .git hop prune. .in another hub, or with --all. forgets it; delete it by hand'
+exec git-hop prune --all
+stdout 'hub2'
+
+# state.json lost as well: doctor, in another hub, forgets it
+exec git-hop --global file://$WORK/origin.git hub4
+exec git-hop --global file://$WORK/origin.git hub5
+exec git-hop --global file://$WORK/origin.git hub6
+mv hub5 moved5
+rm $WORK/.local/state/git-hop/state.json
+exec git-hop remove --dry-run --no-prompt $WORK/hub4
+stdout 'Would keep hopspace data'
+cd hub6
+exec git-hop doctor --fix
+stdout 'Dropped hopspace record of .*hub5/hops/main'
+exec git-hop remove --no-prompt $WORK/hub4
+stdout 'Keeping hopspace data at .*: still used by .*hub6'
+cd ..
+exec git-hop remove --no-prompt $WORK/hub6
+stdout 'Cleaning up hopspace data'
