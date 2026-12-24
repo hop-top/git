@@ -176,9 +176,13 @@ or replace it. To hand it back to git-hop, remove it. `git hop add` never
 copies a virtual environment into the new worktree.
 
 An install that was interrupted stays git-hop's: the store records it until it
-finishes, `doctor` warns that it did not, and the next install runs again. If
-you replace such a half-built environment with your own before then, git-hop
-takes yours for the unfinished one and installs into it.
+finishes, `doctor` warns that it did not, and the next install runs again.
+
+git-hop cannot tell that you have since finished or replaced that environment
+yourself. The next install still runs the exact install command there, and
+`uv sync --frozen` removes what you added, such as extras. To keep yours,
+delete `<hopspace>/deps/.installing/` first. Removing a worktree, or adding
+one at the same path, drops its records.
 
 Without `python3`/`python` or `uv` in `PATH`, git-hop warns and skips that
 install; the command still succeeds. If `python3` is there but cannot create
@@ -578,7 +582,9 @@ It detects:
 - **Broken symlinks** pointing to missing dependencies — error
 - **Missing dependencies** that should exist — error
 - **Missing dependencies whose tool is not in `PATH`** — warning naming the
-  tool. `--fix` skips any repair that needs a missing tool and carries on
+  tool. `--fix` skips any repair that needs a missing tool and carries on.
+  A broken install that cannot be repaired for that reason is reported as
+  `failed`, by `--fix --dry-run` too, and `doctor` exits 1
 - **Links left by a superseded manager** (pip's, beside `uv.lock`) — error
 - **Missing links into the shared install**: removed (`rm -rf node_modules/*`),
   dangling, or pointing elsewhere in the store — error
