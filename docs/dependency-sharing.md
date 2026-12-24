@@ -272,7 +272,7 @@ git-hop includes built-in support for common package managers:
 | Go | go.mod | go.sum | vendor |
 | pip | requirements.txt, setup.py | requirements.txt | venv (per worktree, never shared) |
 | uv | uv.lock | uv.lock | .venv (per worktree, never shared) |
-| cargo | Cargo.toml | Cargo.lock | target |
+| cargo | Cargo.toml | Cargo.lock | target (per worktree, never shared; see [Cargo](#cargo-target)) |
 | composer | composer.json | composer.lock | vendor |
 | bundler | Gemfile | Gemfile.lock | vendor/bundle |
 
@@ -293,6 +293,29 @@ package archives), and git-hop expects no `node_modules`: a worktree with a
 nothing to report for it. A worktree whose install has not run yet is
 reported missing, and `doctor --fix` runs it. To share installs between
 worktrees instead, set `nodeLinker: node-modules`.
+
+### Cargo `target/`
+
+`target/` is the build output of one worktree, not an install. git-hop runs
+`cargo fetch`, which fills Cargo's own source cache (shared by every
+project) and writes nothing in the worktree. `target/` is never linked into
+the store, moved or deleted, and `doctor` and `env gc` leave it as it is.
+
+With [`hop.add.cloneCargoTarget`](configuration.md#hopaddclonecargotarget)
+set (off by default), `git hop add` also clones the `target/` of the
+worktree the new one was created from, or the default branch's, copy-on-write
+into the new one. What is in a `target/` runs in the builds that reuse it:
+see [What a source is trusted with](configuration.md#what-a-source-is-trusted-with). Dependencies already compiled are
+reused; the project's own crates compile again, because their sources are
+newer than the clone. The clone takes disk space only for what a build
+later rewrites, and each worktree keeps its own `target/`, so builds never
+wait on each other.
+
+An earlier release could leave `target` as a link into the deps store (an
+interrupted `cargo fetch`, then `doctor --fix`), so that every worktree so
+linked built into one folder. `git hop doctor` reports such a link as an
+error, and `--fix` removes the link only; the folder it led to is not
+touched by `--fix`.
 
 ## Automatic Dependency Setup
 
