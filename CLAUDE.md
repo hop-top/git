@@ -70,8 +70,9 @@ git takes `config.lock` without waiting (newer git: 1s), so parallel adds in one
 
 - `git.WriteConfig(runner, dir, fn)`: the lock plus a bounded retry while another program holds `config.lock`. Creating a branch, `--from`'s `branch -f` and `git config` writes use it. `fn` runs again after a refusal, so it must check what it relies on each time.
 - Branch delete and rename take the lock and wait for `config.lock` before they start: git does part of their work before it fails.
-- A new branch is made with `git branch`, then `git worktree add <path> <branch>`, which writes nothing (`git worktree add -b` would write and check out in one command). A refused write is undone at once, before any wait, unless the branch was checked out or moved meanwhile.
-- A config.lock waited for in vain is not waited for again in that run.
+- A new branch is made with `git branch`, then `git worktree add <path> <branch>`, which writes nothing (`git worktree add -b` would write and check out in one command). While `config.lock` is there, a branch whose upstream git would write is not made (`writesUpstream` follows git's `setup_tracking`; `TestWritesUpstream_AsGit` holds it to git). A write refused all the same is undone at once, before any wait, unless the branch was checked out or moved meanwhile.
+- The branch git would guess from a remote is found as git finds it, through each remote's fetch refspecs.
+- A config.lock waited for in vain is not waited for again in that run; a later lock is.
 - Commands whose stderr is read run with `LC_ALL=C` (`readsStderr`).
 - Not covered: `git flow start`/`finish`, fork attach's `git checkout -B`, clone and convert (new repositories), and the `git worktree add -b` fallback, which runs only when `git branch` refused to make the branch.
 - git-hop never deletes `config.lock`.
