@@ -246,6 +246,66 @@ that environment's:
 
 3. Only the `installCmd` can be overridden at repo/branch level. Other properties (detectFiles, lockFiles, depsDir) are inherited from the global package manager definition.
 
+## Python Installs and `UV_PYTHON`
+
+An install command for pip or uv, override scripts included, runs with the
+worktree's own virtual environment (`depsDir`) activated, and without the
+settings that would send it
+[elsewhere](dependency-sharing.md#python-virtual-environments).
+
+`UV_PYTHON` names the Python `uv sync` and `uv venv` make an environment with,
+but for `uv pip` it is the
+[environment installed into](https://docs.astral.sh/uv/reference/environment/#uv_python),
+ahead of `VIRTUAL_ENV`. So the install command never sees your value. For the
+built-in uv:
+
+1. A missing environment is made with `uv venv`, using your `UV_PYTHON` if
+   set, else following `.python-version` and `requires-python`. Without it,
+   `uv pip` installs into a `.venv` of a parent directory.
+2. With `UV_PYTHON` set and a `pyproject.toml` present, git-hop first runs
+   `uv sync --frozen --dry-run --only-dev`, which creates and installs
+   nothing. If uv would replace the environment for your Python, as a plain
+   `uv sync` does, git-hop moves it aside, step 1 makes a new one, and the old
+   one is deleted, or put back if uv fails.
+3. The command runs with the environment's own interpreter as `UV_PYTHON`,
+   which `uv pip` installs into and `uv sync` keeps, whatever
+   `.python-version` says.
+
+A pip install runs without `UV_PYTHON`.
+
+If that check fails, the install stops with uv's message and your command does
+not run: for example, when `requires-python` rules your Python out, or uv
+cannot find it. A new worktree is then left without an environment, even if
+your command would not have minded that Python. Change or unset `UV_PYTHON`
+and run `git hop doctor --fix`.
+
+### Writing overrides
+
+- **The environment already exists** when the command starts. Current uv
+  refuses a `uv venv` over it: write `uv venv --allow-existing`.
+- **Removing it** with `UV_PYTHON` set removes the interpreter `UV_PYTHON`
+  names, and the next uv call fails. Give the `uv venv` that follows a
+  `--python`.
+
+### Limits
+
+git-hop does not read the command or uv's configuration, so these can still
+install elsewhere:
+
+- with `UV_PYTHON` unset, a script that removes `.venv` and then runs
+  `uv pip install`: uv takes the `.venv` of a parent directory;
+- a command that changes to a project outside the worktree and runs `uv sync`
+  there, which writes to that project's environment;
+- `--python`, `--system`, `--target`, `--prefix` or an assignment such as
+  `UV_PYTHON=...` written in the command;
+- `[pip]` settings (`system`, `python`, `target`, `prefix`) in a `uv.toml`, in
+  `[tool.uv]` of `pyproject.toml`, or in the file `UV_CONFIG_FILE` names.
+
+A [user-defined manager](dependency-sharing.md#python-virtual-environments)
+named `uv` replaces the built-in one and runs without `UV_PYTHON`. git-hop does
+not make its environment, check or replace it: where `.venv` is missing, its
+`uv pip install` goes into the `.venv` of a parent directory.
+
 ## Built-in Package Managers
 
 Git Hop includes these built-in package managers:
