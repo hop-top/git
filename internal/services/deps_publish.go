@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/spf13/afero"
 	"hop.top/git/internal/output"
@@ -36,6 +37,18 @@ const (
 	retiredSuffix = ".old-"
 )
 
+// gaveUp holds the make locks this process has given up waiting for. A
+// command sets up the same install more than once (add and then its
+// environment start, doctor --fix for each worktree), and a hung run must
+// not cost it the whole wait each time.
+var gaveUp sync.Map
+
+// errInstallLost: a failed move left a finished install nowhere usable.
+var errInstallLost = errors.New("could not move the install back")
+
+// renameInStore renames within the store; tests replace it.
+var renameInStore = afero.Fs.Rename
+
 // errLockfileChanged: the lockfile changed while the run waited, so what
 // it would install now is another store install.
 var errLockfileChanged = errors.New("lockfile changed while waiting")
@@ -44,21 +57,43 @@ var errLockfileChanged = errors.New("lockfile changed while waiting")
 type entryLock struct {
 	m       *DepsManager
 	depsKey string
+	dir     string // the worktree, whose git config sets the wait
 	release func()
 }
 
-// lock takes the make lock, waiting up to MakeWait for the run holding it.
-// It does nothing when already held.
+// lock takes the make lock, waiting up to makeWait for the run holding it,
+// or not at all once this process has given that wait up. It does nothing
+// when already held.
 func (l *entryLock) lock() error {
 	if l.release != nil {
 		return nil
 	}
+	name := makeLockName(l.depsKey)
+	path := l.m.lockPath(name)
 	what := "another git-hop run installing " + l.depsKey
-	release, err := l.m.lockWithin(MakeWait, keyID(l.depsKey)+".make",
-		fmt.Sprintf("%s (Ctrl-C stops; gives up after %s)", what, MakeWait), what, CauseInstalling)
+	wait, limit := makeWait(l.dir), "no time limit"
+	if wait != noLimit {
+		limit = "gives up after " + wait.String()
+	}
+	announce := func() {
+		output.NoteAlways("Waiting for %s (Ctrl-C stops and leaves the worktree unfinished; %s)...", what, limit)
+	}
+	_, again := gaveUp.Load(path)
+	if again {
+		wait, announce = 0, nil
+	}
+	release, err := l.m.lockWithin(wait, name, what, CauseInstalling, announce)
+	if errors.Is(err, ErrDepsBusy) {
+		if again {
+			return fmt.Errorf("%w: gave up on it earlier, not waiting again", err)
+		}
+		gaveUp.Store(path, true)
+		return fmt.Errorf("%w after %s", err, wait)
+	}
 	if err != nil {
 		return err
 	}
+	gaveUp.Delete(path)
 	l.release = release
 	return nil
 }
@@ -104,8 +139,8 @@ func (m *DepsManager) keepLocal(worktreeDeps, hash string) error {
 // publishInstall puts the install made at built, a worktree's DepsDir, in
 // the store as entry's install. Where another run has put a shareable one
 // there meanwhile, that one stays and built is removed. A run that did not
-// hold the make lock and cannot get it keeps its install in the worktree
-// instead, and publishInstall reports so.
+// hold the make lock and cannot get it, or cannot move its install into the
+// store, keeps it in the worktree instead, and publishInstall reports so.
 func (m *DepsManager) publishInstall(entry *entryLock, built, hash string) (bool, error) {
 	if err := entry.lock(); err != nil {
 		if _, locked := lockCause(err); !locked {
@@ -126,15 +161,20 @@ func (m *DepsManager) publishInstall(entry *entryLock, built, hash string) (bool
 			return false, fmt.Errorf("failed to remove %s: %w", built, err)
 		}
 	} else if err := m.storeInstall(built, dest); err != nil {
-		return false, fmt.Errorf("failed to relocate %s into shared cache: %w", built, err)
+		if errors.Is(err, errInstallLost) {
+			return false, fmt.Errorf("failed to relocate %s into shared cache: %w", built, err)
+		}
+		output.Warn("keeping %s in the worktree: it could not be moved into the shared store: %v", built, err)
+		return true, m.keepLocal(built, hash)
 	}
 	_ = m.fs.Remove(m.localMarkPath(entry.depsKey))
 	return false, nil
 }
 
 // storeInstall moves the install at built to dest, whole, replacing a
-// damaged or unshareable one there, and records its entries. The caller
-// holds dest's make lock.
+// damaged or unshareable one there, and records its entries. Where it
+// fails, the install is back at built and the store as it was, unless the
+// error is errInstallLost. The caller holds dest's make lock.
 func (m *DepsManager) storeInstall(built, dest string) error {
 	// Left by runs killed here. Without locks another run may be using
 	// them.
@@ -149,31 +189,71 @@ func (m *DepsManager) storeInstall(built, dest string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = m.fs.RemoveAll(staging) }()
+	keepStaging := false
+	defer func() {
+		if !keepStaging {
+			_ = m.fs.RemoveAll(staging)
+		}
+	}()
+	putBack := func(cause error) error {
+		if err := RelocateDir(m.fs, staging, built); err != nil {
+			keepStaging = true
+			return fmt.Errorf("%w: %v; it is left at %s: %v", errInstallLost, cause, staging, err)
+		}
+		return cause
+	}
 	// Across filesystems this copies, so it cannot go to dest directly.
 	if err := RelocateDir(m.fs, built, staging); err != nil {
+		// Copied whole, but built is partly removed.
+		if errors.Is(err, errSourceLeft) {
+			return putBack(err)
+		}
 		return err
+	}
+	// Looked at again: the move can take minutes, and without locks
+	// another run may have stored one meanwhile.
+	if ok, err := m.shareableInstall(dest); err == nil && ok {
+		return nil
 	}
 
 	retired := ""
 	if exists, err := afero.Exists(m.fs, dest); err != nil {
-		return err
+		return putBack(err)
 	} else if exists {
 		retired = dest + retiredSuffix + strings.TrimPrefix(filepath.Base(staging), filepath.Base(dest)+stagingSuffix)
-		if err := m.fs.Rename(dest, retired); err != nil {
-			return err
+		if err := renameInStore(m.fs, dest, retired); err != nil {
+			return putBack(err)
 		}
 	}
-	if err := m.fs.Rename(staging, dest); err != nil {
+	// The record is in place before the install is, so a run killed here
+	// never leaves an install without it or with another's. One with no
+	// install beside it says nothing.
+	record := InstallManifestPath(dest)
+	previous, readErr := afero.ReadFile(m.fs, record)
+	undo := func(cause error) error {
+		_ = m.fs.Remove(record)
+		if readErr == nil {
+			_ = afero.WriteFile(m.fs, record, previous, 0o644)
+		}
+		if retired != "" {
+			_ = renameInStore(m.fs, retired, dest)
+		}
+		return putBack(cause)
+	}
+	if err := m.fs.Remove(record); err != nil && !os.IsNotExist(err) {
+		return undo(err)
+	}
+	if err := m.writeInstallManifest(dest, staging); err != nil {
+		return undo(err)
+	}
+	if err := renameInStore(m.fs, staging, dest); err != nil {
 		// Without locks another run may have got there first.
 		if ok, _ := m.shareableInstall(dest); !ok {
-			if retired != "" {
-				_ = m.fs.Rename(retired, dest)
-			}
+			return undo(err)
+		}
+		if err := m.writeInstallManifest(dest, dest); err != nil {
 			return err
 		}
-	} else if err := m.writeInstallManifest(dest); err != nil {
-		return err
 	}
 	if retired != "" {
 		_ = m.fs.RemoveAll(retired)

@@ -43,7 +43,7 @@ var errSettled = errors.New("already set up")
 // it up since it was judged.
 func (m *DepsManager) linkDepsIf(needed func() bool, worktreePath, branch string, pm PackageManager, hash, lockfilePath string) error {
 	depsDir := filepath.Join(worktreePath, pm.DepsDir)
-	unlockTarget, err := m.lockTarget(depsDir)
+	unlockTarget, err := m.lockTarget(depsDir, pm.GetDepsKey(hash))
 	if err != nil {
 		return err
 	}
@@ -107,13 +107,13 @@ func (m *DepsManager) linkDepsLocked(worktreePath, branch string, pm PackageMana
 	}
 
 	// Before anything is taken down, so giving up leaves it all as it was.
-	entry := &entryLock{m: m, depsKey: depsKey}
+	entry := &entryLock{m: m, depsKey: depsKey, dir: worktreePath}
 	defer entry.unlock()
 	if !m.installsLocally(depsKey, pm) {
 		err := entry.lock()
 		if errors.Is(err, ErrDepsBusy) {
-			return fmt.Errorf("%w after %s: %s in %s is not set up; run 'git hop doctor --fix' once that run has finished",
-				err, MakeWait, pm.DepsDir, worktreePath)
+			return fmt.Errorf("%w: %s in %s is not set up; run 'git hop doctor --fix' once that run has finished",
+				err, pm.DepsDir, worktreePath)
 		}
 		if err != nil {
 			return err

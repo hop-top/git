@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/afero"
+	"hop.top/git/internal/config"
 	"hop.top/git/internal/filelock"
 	"hop.top/git/internal/output"
 )
@@ -149,16 +151,16 @@ func (m *DepsManager) installUses() (map[string]string, error) {
 // lockFile is lockWithin for the locks held only briefly, or by a run on
 // the same directory: it waits up to InstallWait.
 func (m *DepsManager) lockFile(name, what string, cause LockCause) (func(), error) {
-	return m.lockWithin(InstallWait, name, what, what, cause)
+	return m.lockWithin(InstallWait, name, what, cause, func() { output.Note("Waiting for %s...", what) })
 }
 
 // lockWithin takes the lock name, waiting up to wait while another run
-// holds it, and returns its release. notice says what is waited for, what
-// names that run's work in the error, and cause says it in doctor's words.
+// holds it, and returns its release. what names that run's work, cause says
+// it in doctor's words, and announce, if any, is called as a wait starts.
 // Only a store on disk is shared with other processes; any other filesystem is
 // this process's own and needs none. On a filesystem that has no locks the
 // run goes on without one, after one warning.
-func (m *DepsManager) lockWithin(wait time.Duration, name, notice, what string, cause LockCause) (func(), error) {
+func (m *DepsManager) lockWithin(wait time.Duration, name, what string, cause LockCause, announce func()) (func(), error) {
 	if _, onDisk := m.fs.(*afero.OsFs); !onDisk {
 		return func() {}, nil
 	}
@@ -181,12 +183,12 @@ func (m *DepsManager) lockWithin(wait time.Duration, name, notice, what string, 
 		if ok {
 			return func() { _ = lock.Release() }, nil
 		}
-		if !waiting {
+		if !waiting && announce != nil {
 			waiting = true
-			output.Note("Waiting for %s...", notice)
+			announce()
 			onLockBusy(path)
 		}
-		if time.Now().After(deadline) {
+		if wait != noLimit && time.Now().After(deadline) {
 			return nil, &lockError{cause, fmt.Errorf("%w %s", ErrDepsBusy, what)}
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -199,9 +201,24 @@ func (m *DepsManager) lockStore(holder string) (func(), error) {
 	return m.lockFile(storeLockName, holder+" using the dependency store "+DepsStorePath(m.RepoPath), CauseStore)
 }
 
-// lockTarget takes the lock of the install target depsDir.
-func (m *DepsManager) lockTarget(depsDir string) (func(), error) {
-	return m.lockFile(m.targetID(depsDir)+".lock", "another git-hop run installing into "+depsDir, CauseInstalling)
+// makeLockName is the lock of the run making the store install depsKey.
+func makeLockName(depsKey string) string { return keyID(depsKey) + ".make" }
+
+// beingMade reports whether a run is making the store install depsKey.
+func (m *DepsManager) beingMade(depsKey string) bool {
+	held, _ := probeLock(m.lockPath(makeLockName(depsKey)))
+	return held
+}
+
+// lockTarget takes the lock of the install target depsDir, which is to get
+// the store install depsKey.
+func (m *DepsManager) lockTarget(depsDir, depsKey string) (func(), error) {
+	what := "another git-hop run installing into " + depsDir
+	// The run holding it may itself be waiting.
+	if running, _ := m.installRunning(depsDir); running && m.beingMade(depsKey) {
+		what = fmt.Sprintf("another git-hop run setting up %s, for which shared install %s is being made", depsDir, depsKey)
+	}
+	return m.lockFile(m.targetID(depsDir)+".lock", what, CauseInstalling)
 }
 
 // lockUse takes the use lock a run holding depsDir's target lock holds while
@@ -216,5 +233,26 @@ func (m *DepsManager) lockUse(depsDir, depsKey string) (func(), error) {
 }
 
 // MakeWait bounds the wait for another run making a store install, which
-// takes as long as the install does.
-var MakeWait = 10 * time.Minute
+// takes as long as the install does, when hop.deps.waitTimeout is not set.
+var MakeWait = defaultMakeWait()
+
+// noLimit is a lock wait that does not end.
+const noLimit time.Duration = -1
+
+func defaultMakeWait() time.Duration {
+	secs, _ := strconv.Atoi(config.Default(config.KeyDepsWaitTimeout))
+	return time.Duration(secs) * time.Second
+}
+
+// makeWait is how long a run in dir waits for another to make a store
+// install: hop.deps.waitTimeout in seconds, 0 for no limit, else MakeWait.
+func makeWait(dir string) time.Duration {
+	secs, err := config.NewGitConfigIn(dir).GetInt(config.KeyDepsWaitTimeout)
+	switch {
+	case err != nil || secs < 0:
+		return MakeWait
+	case secs == 0:
+		return noLimit
+	}
+	return time.Duration(secs) * time.Second
+}
