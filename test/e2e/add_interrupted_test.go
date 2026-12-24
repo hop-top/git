@@ -340,13 +340,13 @@ func TestAdd_RefusedWhileAnotherRuns(t *testing.T) {
 			t.Errorf("%v: exit %d\n%s", args, code, errOut)
 		}
 	}
-	_, errOut, code := c.RunCommandWithExit(t, c.main, c.BinPath, "repair", "--force-dirty")
+	_, errOut, _ := c.RunCommandWithExit(t, c.main, c.BinPath, "repair", "--force-dirty")
 	if c.entry() != nil || !strings.Contains(errOut, "'git hop add' is still working on the worktree at") {
 		t.Errorf("repair: entry %v\n%s", c.entry(), errOut)
 	}
-	_, errOut, code = c.RunCommandWithExit(t, c.main, c.BinPath, "doctor", "--fix")
+	_, errOut, _ = c.RunCommandWithExit(t, c.main, c.BinPath, "doctor", "--fix")
 	if !strings.Contains(errOut, "warning: 'git hop add' is still working on the worktree at") || strings.Contains(errOut, "orphaned") {
-		t.Errorf("doctor: exit %d\n%s", code, errOut)
+		t.Errorf("doctor:\n%s", errOut)
 	}
 	if got := c.cut(cmd, syscall.SIGTERM, true); got != 143 {
 		t.Errorf("exit status %d, want 143", got)

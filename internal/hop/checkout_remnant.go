@@ -23,6 +23,9 @@ func (m *WorktreeManager) checkoutRemnant(hubPath, branch, path string) (all []s
 	if !onDisk {
 		return nil, false
 	}
+	if info, err := lstatFile(m.fs, path); err != nil || !info.IsDir() {
+		return nil, false
+	}
 	ref, committed := "refs/heads/"+branch, map[string]bool{}
 	if out, err := m.git.RunInDir(hubPath, "git", "ls-tree", "-r", "-z", "--name-only", "--full-tree", ref); err == nil {
 		for _, name := range strings.Split(out, "\x00") {
