@@ -65,6 +65,17 @@ func TestBeginAdd(t *testing.T) {
 	}
 	run.End(false)
 	state("nothing there any more", false, false)
+	die()
+	run = begin(false) // nor is what is put there from now on an add's
+	state("died before git made it, under way", true, false)
+	if says, err := os.ReadFile(addLockPath(path)); err != nil || len(says) != 0 {
+		t.Errorf("lock file says %q, %v before git makes the worktree", says, err)
+	}
+	run.Creating()
+	if says, err := os.ReadFile(addLockPath(path)); err != nil || string(says) != path {
+		t.Errorf("lock file says %q, %v once it does", says, err)
+	}
+	run.End(true)
 
 	// Old files go with a later add, unless there is something at the path.
 	dir, here := filepath.Dir(addLockPath(path)), t.TempDir()

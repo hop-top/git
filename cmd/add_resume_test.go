@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,6 +74,22 @@ func TestFinishCheckout(t *testing.T) {
 			}
 		})
 	}
+}
+
+// In a reftable repository ORIG_HEAD is no file, and says as much.
+func TestFinishCheckout_Reftable(t *testing.T) {
+	if err := exec.Command("git", "init", "-q", "--ref-format=reftable", t.TempDir()).Run(); err != nil {
+		t.Skip("this git has no reftable")
+	}
+	t.Setenv("GIT_DEFAULT_REF_FORMAT", "reftable")
+	fs, _, _, feat := removeDefaultHub(t, defaultLocal)
+	require.Equal(t, "reftable\n", gitIn(t, feat, "rev-parse", "--show-ref-format"))
+	gitIn(t, feat, "rm", "-q", "--cached", "a")
+	var err error
+	_, stderr := captureStreams(t, func() { err = finishCheckout(fs, git.New(), feat) })
+	require.NoError(t, err)
+	assert.Equal(t, "D  a\n?? a\n", gitIn(t, feat, "status", "--porcelain"))
+	assert.Contains(t, stderr, "staged as deleted, and left so: a\n")
 }
 
 // A removal that fails after the lock of a killed checkout is off leaves the

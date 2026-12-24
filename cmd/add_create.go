@@ -134,6 +134,7 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 	gitflowStarts := gitflowStartsNewBranch(g, gitflow, branchInfo, hubPath, branch)
 	p.WM.Detach = gitflowStarts
 	p.WM.LockReason = hop.AddLockReason
+	p.WM.Creating = run.Creating
 	if !resume && run.Died {
 		p.WM.MoveLeftover = moveLeftover(fs, g, worktreePath)
 	}

@@ -43,6 +43,10 @@ type WorktreeManager struct {
 	// the worktree's path away, once nothing else keeps the worktree from
 	// being created. putBack undoes it, for a creation that fails.
 	MoveLeftover func(path string) (putBack func(), err error)
+
+	// Creating, when set, is called once every check has passed, right
+	// before git makes the worktree.
+	Creating func()
 }
 
 // NewWorktreeManager creates a new manager
@@ -80,8 +84,9 @@ func (m *WorktreeManager) CreateWorktreeTransactional(hopspace *Hopspace, hubPat
 	worktreePath = filepath.Clean(worktreePath)
 
 	// Step 2: Pre-flight validation; a preview runs the same checks.
-	// Whatever occupies the path is refused, never cleared: only an
-	// empty directory is reused, as `git worktree add` reuses it.
+	// Whatever occupies the path is refused, but for an empty directory,
+	// reused as `git worktree add` reuses it, and what MoveLeftover moves
+	// away.
 	if err := m.CheckAdd(hopspace, hubPath, branch, worktreePath); err != nil {
 		return worktreePath, err
 	}
@@ -95,6 +100,10 @@ func (m *WorktreeManager) CreateWorktreeTransactional(hopspace *Hopspace, hubPat
 		if putBack, err = m.MoveLeftover(worktreePath); err != nil {
 			return worktreePath, err
 		}
+	}
+
+	if m.Creating != nil {
+		m.Creating()
 	}
 
 	// Step 3: Call existing CreateWorktree method to do the actual work

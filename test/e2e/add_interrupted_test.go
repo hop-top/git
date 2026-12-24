@@ -558,6 +558,43 @@ func TestAdd_LeftoverRefused(t *testing.T) {
 		refused(c, occupied) // the refused add is no sign either
 		c.wantFiles(c.tree, leftover)
 	})
+	t.Run("one died before git made anything", func(t *testing.T) {
+		t.Parallel()
+		c := newCutOff(t)
+		hook := filepath.Join(c.HubPath, ".git-hop", "hooks", "pre-worktree-add")
+		if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		WriteFile(t, hook, "#!/bin/sh\n. "+filepath.Join(c.RootDir, "tools", "block.sh")+"\nblock pre\n")
+		if err := os.Chmod(hook, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c.fill(leftover)
+		c.cut(c.start("pre", c.main, "add", "x"), syscall.SIGKILL, true)
+		refused(c, occupied)
+		c.wantFiles(c.tree, leftover)
+	})
+	t.Run("removed since", func(t *testing.T) {
+		t.Parallel()
+		c := newCutOff(t)
+		c.cut(c.start("npm", c.main, "add", "x"), syscall.SIGKILL, true)
+		c.RunGitHop(t, c.main, "remove", "x", "--no-prompt")
+		c.fill(leftover)
+		refused(c, occupied)
+		c.wantFiles(c.tree, leftover)
+	})
+	t.Run("pruned since", func(t *testing.T) {
+		t.Parallel()
+		c := newCutOff(t)
+		c.cut(c.start("checkout", c.main, "add", "x"), syscall.SIGKILL, true)
+		if err := os.RemoveAll(c.tree); err != nil {
+			t.Fatal(err)
+		}
+		c.RunGitHop(t, c.main, "prune")
+		c.fill(leftover)
+		refused(c, occupied)
+		c.wantFiles(c.tree, leftover)
+	})
 	t.Run("a repository", func(t *testing.T) {
 		t.Parallel()
 		c := newCutOff(t)
