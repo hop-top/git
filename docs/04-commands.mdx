@@ -1106,13 +1106,11 @@ data, and with `--all` two more:
 - **Orphan `hop.json` entries** — branch rows in a hub's `hop.json`
   whose worktree directory is gone. These are the rows
   [`git hop status`](#git-hop-status) renders as `State: Missing`;
-  pruning them is what clears the row from the table. With the row go
-  that hub's record of the worktree in the hopspace's `hop.json` (a
-  `--global` hub) and its `ports.json` and `volumes.json` entries,
-  freeing the ports. Volume data is never deleted: it stays where it is.
-  When a `volumes.json` entry is the only record of where some of it is
-  (a directory outside the hopspace's `volumes/` and `basePath`), the
-  entries are kept.
+  pruning them is what clears the row from the table. With the row of a
+  `--global` hub goes its record of the worktree in the shared hopspace's
+  `hop.json`, unless git still has the branch checked out in another
+  directory (`git worktree move`). The worktree's `ports.json` and
+  `volumes.json` entries stay, and so does its volume data.
 - **Repair backups older than retention** — `repair-*` snapshot
   directories created by `git hop repair`, older than
   `hop.repair.backupRetention` (default `720h` = 30 days), in the hub's
