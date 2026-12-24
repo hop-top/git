@@ -147,6 +147,9 @@ func markerSources(ctx context.Context, fs afero.Fs, g StatusRunner, worktreePat
 
 	seen := map[string]bool{}
 	for _, rel := range entries {
+		if ctx.Err() != nil {
+			return sources, append(unread, unreadSource{err: context.Cause(ctx)})
+		}
 		for dir := path.Dir(rel); !seen[dir]; dir = path.Dir(dir) {
 			seen[dir] = true
 			under := dir

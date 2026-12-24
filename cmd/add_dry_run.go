@@ -14,6 +14,7 @@ import (
 	"hop.top/git/internal/hooks"
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
+	"hop.top/git/internal/services"
 )
 
 // addPlan is everything `git hop add` has decided before its first write.
@@ -49,7 +50,18 @@ var addHooks = []string{"pre-worktree-add", "post-worktree-add"}
 func previewAdd(g git.GitInterface, wm *hop.WorktreeManager, hookRunner *hooks.Runner, p addPlan) addResult {
 	// Probed first: the result reports the branch as it is before the add.
 	res := previewAddResult(g, p)
-	previewRefusals(wm, p)
+	if hop.AddRunning(p.worktreePath) {
+		refusePreview(p, fmt.Errorf("%w: %s", hop.ErrAddRunning, p.worktreePath))
+	}
+	resume := hop.AddStageOf(p.fs, p.hubPath, p.worktreePath) != hop.AddDone
+	if !resume {
+		if hop.AddDied(p.fs, p.worktreePath) {
+			wm.MoveLeftover = moveLeftover(p.fs, g, p.worktreePath)
+		}
+		previewRefusals(wm, p)
+	} else if err := canResume(p.fs, g, p.hubPath, p.worktreePath, p.branch); err != nil {
+		refusePreview(p, err)
+	}
 
 	output.Info("[dry-run] Start-point: %s", p.startWhy.Describe(p.defaultBranch))
 	if p.fetch {
@@ -61,13 +73,27 @@ func previewAdd(g git.GitInterface, wm *hop.WorktreeManager, hookRunner *hooks.R
 	}
 	switch {
 	case started:
+	case resume:
+		if err := checkResumeStart(wm, p.hopspace, p.hubPath, p.branch, p.startPoint, p.defaultBranch); err != nil {
+			refusePreview(p, err)
+		}
 	case wm.EnforceStartPoint:
 		previewEnforcedBranch(wm, p)
 	default:
 		previewBranch(g, p)
 	}
 
-	output.Info("[dry-run] Would create worktree at %s", displayPath(p.cwd, p.worktreePath))
+	if resume {
+		output.Info("[dry-run] Would finish the worktree an interrupted add left at %s", displayPath(p.cwd, p.worktreePath))
+	} else {
+		if wm.MoveLeftover != nil {
+			if err := services.NewTrash(p.fs).CanMoveWhole(p.worktreePath); err != nil {
+				refusePreview(p, leftoverStays(p.worktreePath, err))
+			}
+			output.Info("[dry-run] Would move what an interrupted add left at %s to the trash", displayPath(p.cwd, p.worktreePath))
+		}
+		output.Info("[dry-run] Would create worktree at %s", displayPath(p.cwd, p.worktreePath))
+	}
 	if p.task != "" {
 		output.Info("[dry-run] Would record task '%s' for '%s'", p.task, p.branch)
 	}
@@ -79,6 +105,9 @@ func previewAdd(g git.GitInterface, wm *hop.WorktreeManager, hookRunner *hooks.R
 	previewMiseTrust(execMise{}, p.miseTrust, p.miseSource)
 
 	for _, name := range addHooks {
+		if resume && name == "pre-worktree-add" {
+			continue
+		}
 		if f := hookRunner.FindHookFile(name, p.worktreePath, p.repoID); f != "" {
 			output.Info("[dry-run] Would run hook %s (%s)", name, f)
 		}

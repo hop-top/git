@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
 	"hop.top/git/internal/task"
 )
@@ -72,16 +71,5 @@ func mustResolveAddTarget(args []string) (branch, taskID string) {
 func addTaskEnv(env map[string]string, taskID string) {
 	if taskID != "" {
 		env["GIT_HOP_TASK"] = taskID
-	}
-}
-
-// recordAddTask stores taskID as branches.<branch>.task in hop.json. The
-// worktree already exists by now, so a failed write only warns.
-func recordAddTask(hub *hop.Hub, branch, taskID string) {
-	if taskID == "" {
-		return
-	}
-	if err := hub.SetBranchTask(branch, taskID); err != nil {
-		output.Warn("Failed to record task %s: %v", taskID, err)
 	}
 }

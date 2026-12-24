@@ -88,14 +88,14 @@ func (g *Git) MatchRules(ctx context.Context, worktree string, layers [][]RuleFi
 	if _, err := runBounded(ctx, scratch.dir, "", env, "init", "-q", "--template="); err != nil {
 		return nil, fmt.Errorf("git init: %w", err)
 	}
-	names, of, err := scratch.layOut(paths, matches)
+	names, of, err := scratch.layOut(ctx, paths, matches)
 	if err != nil {
 		return nil, err
 	}
 
 	config = append(config, "-c", "core.excludesFile="+filepath.Join(tmp, "none"))
 	for _, layer := range layers {
-		written, err := scratch.writeRules(layer, paths, matches)
+		written, err := scratch.writeRules(ctx, layer, paths, matches)
 		if err != nil {
 			return nil, err
 		}
@@ -184,8 +184,11 @@ func tooLong() error {
 // layOut makes the folders of paths, as git tells a folder from a file by
 // looking: "x/" patterns match only what it finds to be one. It returns the
 // names to ask about and the path each is a spelling of.
-func (s *scratchRepo) layOut(paths []RulePath, matches []RuleMatch) (names []string, of []int, err error) {
+func (s *scratchRepo) layOut(ctx context.Context, paths []RulePath, matches []RuleMatch) (names []string, of []int, err error) {
 	for i, p := range paths {
+		if ctx.Err() != nil {
+			return nil, nil, context.Cause(ctx)
+		}
 		for _, name := range append([]string{p.Path}, p.Also...) {
 			if p.IsDir {
 				switch err := s.mkdir(name); {
@@ -233,7 +236,7 @@ func (w *writtenRules) rule(line int) string {
 // writeRules puts a layer's .gitignore files in place and returns them by
 // their composed slash path. Files for one folder are joined. One too long to
 // be written leaves what it governs Unchecked.
-func (s *scratchRepo) writeRules(layer []RuleFile, paths []RulePath, matches []RuleMatch) (map[string]*writtenRules, error) {
+func (s *scratchRepo) writeRules(ctx context.Context, layer []RuleFile, paths []RulePath, matches []RuleMatch) (map[string]*writtenRules, error) {
 	byDir := map[string]*writtenRules{}
 	var dirs []string
 	for _, r := range layer {
@@ -248,6 +251,9 @@ func (s *scratchRepo) writeRules(layer []RuleFile, paths []RulePath, matches []R
 	}
 	written := map[string]*writtenRules{}
 	for _, dir := range dirs {
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
 		w, file := byDir[dir], path.Join(dir, ".gitignore")
 		err := s.mkdir(dir)
 		if err == nil {

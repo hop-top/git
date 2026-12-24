@@ -16,7 +16,8 @@ import (
 //   - branch is checked out in another worktree;
 //   - something else occupies worktreePath: a file, or a directory that
 //     is not empty. Like `git worktree add`, an empty directory is
-//     reused; nothing at worktreePath is ever deleted.
+//     reused, and MoveLeftover moves what is there away; nothing at
+//     worktreePath is ever deleted.
 func (m *WorktreeManager) CheckAdd(hopspace *Hopspace, hubPath, branch, worktreePath string) error {
 	if err := checkBranchName(m, branch); err != nil {
 		return err
@@ -33,7 +34,7 @@ func (m *WorktreeManager) CheckAdd(hopspace *Hopspace, hubPath, branch, worktree
 	if err := m.checkRegistered(hopspace, hubPath, branch, worktreePath); err != nil {
 		return err
 	}
-	if occupied(m.fs, worktreePath) {
+	if m.MoveLeftover == nil && occupied(m.fs, worktreePath) {
 		return fmt.Errorf("'%s' already exists and is not an empty directory\n"+
 			"hint: move it away, or add another branch or set another hop.worktreeLocation", worktreePath)
 	}

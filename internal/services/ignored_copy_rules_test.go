@@ -898,3 +898,15 @@ func TestCopyIgnored_InterruptedCheck(t *testing.T) {
 		t.Errorf("temporary folder holds %v, %v", left, err)
 	}
 }
+
+// Reading the ignore files ends with the context too.
+func TestMarkerSources_Cancelled(t *testing.T) {
+	src, _ := ignoredRepo(t, map[string]string{".gitignore": m + "\nzz\n", "zz": "x"})
+	why := errors.New("why")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(why)
+	sources, unread := markerSources(ctx, afero.NewOsFs(), git.New(), src, []string{"zz"}, &treeScan{})
+	if len(sources) != 0 || len(unread) != 1 || !errors.Is(unread[0].err, why) {
+		t.Errorf("sources = %v, unread = %v", sources, unread)
+	}
+}

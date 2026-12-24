@@ -75,6 +75,10 @@ type addCreateResult struct {
 // registration, 'current', the roots-cache refresh (when asked), events and
 // the environment start.
 //
+// It may be cut off at any point, so the steps are ordered for that: the
+// worktree is marked unfinished from before its checkout until it is in
+// hop.json, and one marked so is finished instead of created.
+//
 // A refusal comes back as an error: *hop.StateError for a hub whose
 // state needs 'doctor --fix', *addCreateError for the rest. Warnings are
 // printed as they occur and do not fail the creation.
@@ -94,10 +98,28 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 		return addCreateResult{}, fail("Branch type detector failed: %v", err)
 	}
 
-	// Execute pre-worktree-add hook with detector env vars
+	run, err := hop.BeginAdd(fs, worktreePath)
+	if err != nil {
+		return addCreateResult{}, fail("Failed to create worktree: %v", err)
+	}
+	defer run.End(false)
+	stage := hop.AddStageOf(fs, hubPath, worktreePath)
+	resume := stage != hop.AddDone
+	if resume {
+		if err := canResume(fs, g, hubPath, worktreePath, branch); err != nil {
+			return addCreateResult{}, fail("Failed to create worktree: %v", err)
+		}
+	} else if exists, _ := afero.Exists(fs, worktreePath); !exists {
+		unlockUnfinished(g, hubPath, worktreePath)
+	}
+
+	// Execute pre-worktree-add hook with detector env vars. One being
+	// finished has passed it.
 	detectorEnv := detectorMgr.GetDetectorEnvVars(branchInfo)
 	addTaskEnv(detectorEnv, p.TaskID)
-	if _, err := p.HookRunner.ExecuteHookWithDetector("pre-worktree-add", worktreePath, p.RepoID, branch, detectorEnv); err != nil {
+	if resume {
+		output.Info("Finishing the worktree an interrupted add left at %s", worktreePath)
+	} else if _, err := p.HookRunner.ExecuteHookWithDetector("pre-worktree-add", worktreePath, p.RepoID, branch, detectorEnv); err != nil {
 		return addCreateResult{}, fail("Hook pre-worktree-add failed: %v", err)
 	}
 
@@ -111,14 +133,25 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 	// directory.
 	gitflowStarts := gitflowStartsNewBranch(g, gitflow, branchInfo, hubPath, branch)
 	p.WM.Detach = gitflowStarts
+	p.WM.LockReason = hop.AddLockReason
+	if !resume && run.Died {
+		p.WM.MoveLeftover = moveLeftover(fs, g, worktreePath)
+	}
 
 	// Create Worktree in the current hub
-	worktreePath, err = p.WM.CreateWorktreeTransactional(hopspace, hubPath, branch, p.GlobalConfig.Defaults.WorktreeLocation, hub.Config.Repo.Org, hub.Config.Repo.Repo, p.DefaultBranch, p.StartPoint)
+	if resume {
+		err = resumeWorktree(g, &p, stage, gitflowStarts)
+	} else {
+		worktreePath, err = p.WM.CreateWorktreeTransactional(hopspace, hubPath, branch, p.GlobalConfig.Defaults.WorktreeLocation, hub.Config.Repo.Org, hub.Config.Repo.Repo, p.DefaultBranch, p.StartPoint)
+	}
 	if err != nil {
 		if stateErr, ok := err.(*hop.StateError); ok {
 			return addCreateResult{}, stateErr
 		}
 		return addCreateResult{}, fail("Failed to create worktree: %v", err)
+	}
+	if err := hop.SetAddStage(fs, hubPath, worktreePath, hop.AddSetup); err != nil {
+		return addCreateResult{}, fail("Failed to mark the worktree unfinished: %v", err)
 	}
 
 	// The detector's add action: git flow start for a new git-flow
@@ -130,7 +163,8 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 			err = checkGitflowStarted(g, worktreePath, branch)
 		}
 		if err != nil {
-			if gitflowStarts {
+			// One being finished may hold work by now.
+			if gitflowStarts && !resume {
 				undoGitflowWorktree(fs, g, hubPath, worktreePath, branch)
 			}
 			return addCreateResult{}, fail("Branch type detector failed: %v", err)
@@ -142,6 +176,9 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 	// Runs before the set-up below so any deps-managed path is still
 	// absent here and the symlink EnsureDeps creates lands on a clean
 	// name. Never fatal — see copyIgnoredIntoWorktree.
+	if resume {
+		services.SweepCopyStage(fs, worktreePath)
+	}
 	copyIgnoredIntoWorktree(fs, g, hub, p.HopspacePath, worktreePath, p.Start,
 		p.GlobalConfig, config.NewGitConfig(), p.CopyIgnored)
 
@@ -162,6 +199,14 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 		HubPath:      hubPath,
 		HopspacePath: p.HopspacePath,
 		Hub:          hub.Config,
+		Resumed:      resume,
+	}
+	if resume {
+		if err := keepEnvFile(fs, p.Docker, envTarget, forkSource(fs, p.Git, hub, p.Start)); err != nil {
+			envTarget.KeepEnv = true
+			output.Warn("could not move %s to the trash (%v), so the environment is not set up", filepath.Join(worktreePath, ".env"), err)
+			output.Hint("move it away, then run 'git hop env generate' in the worktree")
+		}
 	}
 	setup := services.SetUpWorktree(fs, p.Docker, envTarget, p.GlobalConfig)
 	var branchPorts *config.BranchPorts
@@ -174,28 +219,8 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 		output.Warn("Hook post-worktree-add failed: %v", err)
 	}
 
-	// Register in Hopspace
-	if err := hopspace.RegisterBranch(hubPath, branch, worktreePath); err != nil {
-		return addCreateResult{}, fail("Failed to register branch in hopspace: %v", err)
-	}
-
-	// Add to Hub
-	if err := hub.AddBranch(branch, branch, worktreePath); err != nil {
-		return addCreateResult{}, fail("Failed to add branch to hub: %v", err)
-	}
-
-	// Record the comparison base when the worktree was forked from a
-	// non-default branch. status/list use this for accurate ahead/behind
-	// labels (default-branch forks fall through to the hub default).
-	// Skip "initial" (root commit, not a branch) and any input that
-	// doesn't resolve to a local or remote branch ref (raw SHA, tag).
-	if base := resolveBranchBase(g, worktreePath, p.StartPoint, p.DefaultBranch); base != "" {
-		if err := hub.SetBranchBase(branch, base); err != nil {
-			output.Warn("Failed to record branch base: %v", err)
-		}
-	}
-	recordAddTask(hub, branch, p.TaskID)
-
+	// Registration ends with hop.json: until the worktree is in it, the
+	// next add does all of this again.
 	recordAddedWorktree(fs, hub, p.RepoID, hubPath, branch, worktreePath)
 
 	// Update current symlink to point to new worktree
@@ -203,6 +228,28 @@ func createHopWorktree(ctx context.Context, p addCreateParams) (addCreateResult,
 		// Don't fail on symlink error, just warn
 		output.Warn("Failed to update current symlink: %v", err)
 	}
+
+	// The entry carries the comparison base when the worktree was forked
+	// from a non-default branch. status/list use this for accurate
+	// ahead/behind labels (default-branch forks fall through to the hub
+	// default). Skip "initial" (root commit, not a branch) and any input
+	// that doesn't resolve to a local or remote branch ref (raw SHA, tag).
+	entry := config.HubBranch{Path: worktreePath, HopspaceBranch: branch, Task: p.TaskID}
+	if base := resolveBranchBase(g, worktreePath, p.StartPoint, p.DefaultBranch); base != "" {
+		entry.Base = &base
+	}
+	if err := hub.AddBranchEntry(branch, entry); err != nil {
+		return addCreateResult{}, fail("Failed to add branch to hub: %v", err)
+	}
+
+	// After the hub: doctor --fix adds what a hopspace lacks of it.
+	if err := hopspace.RegisterBranch(hubPath, branch, worktreePath); err != nil {
+		return addCreateResult{}, fail("Failed to register branch in hopspace: %v", err)
+	}
+	if err := hop.SetAddStage(fs, hubPath, worktreePath, hop.AddDone); err != nil {
+		output.Warn("Failed to mark the worktree finished: %v", err)
+	}
+	run.End(true)
 
 	// The worktree set just grew. Restate it for the shell integration
 	// so a plain cd into the new worktree is detected -- without this

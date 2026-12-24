@@ -57,6 +57,50 @@ func (t *Trash) Move(path string) (string, error) {
 	return destPath, nil
 }
 
+// MoveWhole is Move in one rename or not at all, for a folder that must not
+// be copied and deleted. putBack undoes it, and says where the folder is when
+// it cannot.
+func (t *Trash) MoveWhole(path string) (dest string, putBack func() error, err error) {
+	if err := t.CanMoveWhole(path); err != nil {
+		return "", nil, err
+	}
+	backupDir, err := t.newBackupDir()
+	if err != nil {
+		return "", nil, err
+	}
+	dest = filepath.Join(backupDir, filepath.Base(path))
+	if err := t.fs.Rename(path, dest); err != nil {
+		_ = t.fs.Remove(backupDir)
+		return "", nil, err
+	}
+	return dest, func() error {
+		if err := t.fs.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return fmt.Errorf("it is at %s: %w", dest, err)
+		}
+		if err := t.fs.Rename(dest, path); err != nil {
+			return fmt.Errorf("it is at %s: %w", dest, err)
+		}
+		_ = t.fs.Remove(backupDir)
+		return nil
+	}, nil
+}
+
+// CanMoveWhole says why MoveWhole cannot move path, as far as can be told
+// without trying.
+func (t *Trash) CanMoveWhole(path string) error {
+	trash := filepath.Join(hop.GetGitHopDataHome(), "backups")
+	at := trash
+	for there := false; !there && at != filepath.Dir(at); {
+		if there, _ = afero.Exists(t.fs, at); !there {
+			at = filepath.Dir(at)
+		}
+	}
+	if otherVolume(at, path) {
+		return fmt.Errorf("the trash, %s, is on another volume", trash)
+	}
+	return nil
+}
+
 // newBackupDir creates a trash folder of its own for one move, named
 // for the current second (backupDirLayout). A folder already there, from
 // an earlier move in the same second, is never reused: the next free

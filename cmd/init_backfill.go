@@ -9,6 +9,7 @@ import (
 	"hop.top/git/internal/config"
 	"hop.top/git/internal/git"
 	"hop.top/git/internal/hop"
+	"hop.top/git/internal/output"
 )
 
 // porcelainWorktree is one record from `git worktree list --porcelain`.
@@ -68,6 +69,10 @@ func backfillHubConfigIfMissing(fs afero.Fs, g git.GitInterface, hubPath string)
 	branches := make(map[string]config.HubBranch)
 	for _, w := range entries {
 		if w.Bare || w.Detached || w.Branch == "" {
+			continue
+		}
+		if notice := hop.UnfinishedAddNotice(fs, hubPath, w.Path, w.Branch); notice != "" {
+			output.Warn("%s", notice)
 			continue
 		}
 		branches[w.Branch] = config.HubBranch{

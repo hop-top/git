@@ -404,6 +404,22 @@ func TestRecovery_NewWorktreeAtTheSamePathStartsClean(t *testing.T) {
 	assert.Empty(t, f.calls(t), "the environment there is the user's")
 }
 
+// Finishing an interrupted add is not that: the unfinished install in the
+// worktree is its own, and runs again.
+func TestRecovery_ResumedWorktreeInstallsAgain(t *testing.T) {
+	f := newUVFixture(t)
+	f.tool(t, "uv", fakeUV+"[ -z \"$FAKE_UV_KILL\" ] || kill -9 $PPID\n")
+	wt := f.worktree(t, "one", uvLock("a\n"))
+	f.interrupted(t, wt, "FAKE_UV_KILL")
+	require.NoError(t, os.Remove(f.log))
+
+	setup := services.SetUpWorktree(afero.NewOsFs(), docker.New(),
+		services.EnvTarget{Root: wt, HopspacePath: f.hopspace, Branch: "one", Resumed: true}, nil)
+
+	assert.True(t, setup.DepsInstalled)
+	assert.NotEmpty(t, f.calls(t))
+}
+
 func TestRecovery_DroppingRecordsLeavesOtherWorktrees(t *testing.T) {
 	f := newUVFixture(t)
 	f.tool(t, "uv", fakeUV+"[ -z \"$FAKE_UV_KILL\" ] || kill -9 $PPID\n")

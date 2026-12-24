@@ -98,6 +98,14 @@ func (p *Planner) Build(hubPath string, pathspec []string) (*Plan, error) {
 
 	// Worktrees git knows about but hop.json doesn't — orphan-in-git.
 	for _, regPath := range registered {
+		if pathFilter.matches("", regPath) {
+			// Recorded or not, only add can finish it: recording it here
+			// would pass it off as done.
+			if notice := UnfinishedAddNotice(p.fs, hubPath, regPath, checkedOut[regPath]); notice != "" {
+				plan.Warnings = append(plan.Warnings, notice)
+				continue
+			}
+		}
 		if isAbsRegisteredInHub(regPath, hub) {
 			continue
 		}
