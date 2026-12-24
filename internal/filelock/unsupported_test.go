@@ -62,3 +62,24 @@ func TestLock_ProbeThatCannotTell(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrPermission)
 	assert.True(t, Held(path), "another user's lock may be held")
 }
+
+// A shared lock on a filesystem without locks: a writer cannot be seen, so
+// the file is not reported as borrowed.
+func TestLock_BorrowWithoutLocks(t *testing.T) {
+	for _, errno := range []syscall.Errno{syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOLCK, syscall.ENOSYS} {
+		t.Run(errno.Error(), func(t *testing.T) {
+			prev := flockShared
+			flockShared = func(*os.File) (bool, error) { return false, errno }
+			t.Cleanup(func() { flockShared = prev })
+			path := filepath.Join(t.TempDir(), ".cargo-lock")
+			require.NoError(t, os.WriteFile(path, nil, 0o644))
+
+			release, ok, err := Borrow(path)
+
+			assert.False(t, ok)
+			assert.Nil(t, release)
+			assert.ErrorIs(t, err, errors.ErrUnsupported)
+			assert.FileExists(t, path, "another program's file")
+		})
+	}
+}
