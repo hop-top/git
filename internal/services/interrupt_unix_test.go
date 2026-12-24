@@ -19,9 +19,9 @@ import (
 )
 
 func TestInterruptible_CancelsAndReportsTheSignal(t *testing.T) {
-	// Interruptible leaves an ignored signal ignored, and a test run can
-	// inherit that (SIGHUP under nohup, SIGINT in a background job): handle
-	// them again for this test.
+	// Interruptible leaves an ignored signal ignored (see the test below),
+	// and a test run can inherit that (SIGHUP under nohup, SIGINT in a
+	// background job): handle them again for this test.
 	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGHUP} {
 		if signal.Ignored(sig) {
 			signal.Notify(make(chan os.Signal, 1), sig)
@@ -42,6 +42,31 @@ func TestInterruptible_CancelsAndReportsTheSignal(t *testing.T) {
 		assert.Equal(t, sig, got)
 	}
 	assert.Nil(t, services.Interruptible(func(context.Context) {}))
+}
+
+// A signal the caller ignores, as nohup does, stays ignored: it neither
+// cancels fn nor ends the process. This test is run again as the process
+// that ignores them.
+func TestInterruptible_IgnoredSignalStaysIgnored(t *testing.T) {
+	if os.Getenv("INTERRUPTIBLE_IGNORING") != "" {
+		signal.Ignore(os.Interrupt, syscall.SIGHUP)
+		got := services.Interruptible(func(context.Context) {
+			for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGHUP} {
+				if !signal.Ignored(sig) {
+					os.Exit(7)
+				}
+				_ = syscall.Kill(os.Getpid(), sig)
+			}
+		})
+		if got != nil {
+			os.Exit(8)
+		}
+		os.Exit(0)
+	}
+	c := exec.Command(os.Args[0], "-test.run=^TestInterruptible_IgnoredSignalStaysIgnored$")
+	c.Env = append(os.Environ(), "INTERRUPTIBLE_IGNORING=1")
+	out, err := c.CombinedOutput()
+	assert.NoError(t, err, "%s", out)
 }
 
 // A second signal ends the process while fn is still cleaning up; the first
