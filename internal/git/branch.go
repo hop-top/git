@@ -2,7 +2,9 @@ package git
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,10 +19,13 @@ import (
 // git refused before making the branch, for the caller's `git worktree add`
 // to report.
 //
-// git makes the branch before it writes the upstream. When that write fails
-// the branch is deleted at once, before any wait, and made again by the next
-// try: a run that is killed leaves none behind, and the next run does not
-// take a branch without its upstream as it is.
+// git makes the branch before it writes the upstream, and the next run would
+// take a branch left without one as it is. So a branch whose upstream git
+// will write is not made while config.lock is there. Another program can
+// still take the lock between that look and git's write: the branch is then
+// deleted at once, before any wait, and made again by a later try. A run
+// killed while it waits has made no branch; one killed while git branch
+// runs, or before that deletion, can leave it without its upstream.
 func (g *Git) createBranch(dir, branch, start string, track bool) (bool, error) {
 	args := []string{"branch"}
 	if track {
@@ -28,7 +33,11 @@ func (g *Git) createBranch(dir, branch, start string, track bool) (bool, error) 
 	}
 	args = append(args, branch, start)
 	var refused error // git's own error, when it made no branch
-	err := WriteConfig(g.Runner, dir, func() error {
+	blocked := func() bool {
+		// One that is there is for git branch to refuse.
+		return !g.LocalBranchExists(dir, branch) && g.writesUpstream(dir, branch, start, track)
+	}
+	err := writeConfig(commonDir(g.Runner, dir), blocked, func() error {
 		refused = nil
 		existed := g.LocalBranchExists(dir, branch)
 		oid := g.startCommit(dir, start)
@@ -52,7 +61,8 @@ func (g *Git) createBranch(dir, branch, start string, track bool) (bool, error) 
 			return fmt.Errorf("%w: '%s' was created and its upstream was not written; %v\n%v",
 				ErrBranchKept, branch, undo, err)
 		}
-		return err
+		// git's hints tell how to set the upstream of the branch just deleted.
+		return withoutHints(err)
 	})
 	if err == nil {
 		return true, nil
@@ -61,6 +71,58 @@ func (g *Git) createBranch(dir, branch, start string, track bool) (bool, error) 
 		return false, nil
 	}
 	return false, err
+}
+
+// withoutHints is git's error without the advice that came with it.
+func withoutHints(err error) error {
+	var kept strings.Builder
+	for line := range strings.Lines(err.Error()) {
+		if !strings.HasPrefix(line, "hint:") {
+			kept.WriteString(line)
+		}
+	}
+	return errors.New(kept.String())
+}
+
+// writesUpstream reports whether `git branch`, making branch at start,
+// writes an upstream for it to the config, by the rules git has for that
+// (setup_tracking). It is false when that cannot be told.
+func (g *Git) writesUpstream(dir, branch, start string, track bool) bool {
+	full, err := g.Runner.RunInDir(dir, "git", "rev-parse", "--verify", "--quiet", "--symbolic-full-name", start)
+	full = strings.TrimSpace(full)
+	if err != nil || full == "" {
+		return false
+	}
+	mode := "true" // as --track, and as git has it when nothing is set
+	if !track {
+		if out, err := g.Runner.RunInDir(dir, "git", "config", "--get", "branch.autoSetupMerge"); err == nil {
+			mode = strings.TrimSpace(out)
+		}
+	}
+	name, local := strings.CutPrefix(full, "refs/heads/")
+	switch strings.ToLower(mode) {
+	case "", "false", "no", "off", "0":
+		return false
+	case "inherit":
+		has := func(key string) bool {
+			_, err := g.Runner.RunInDir(dir, "git", "config", "--get", "branch."+name+"."+key)
+			return err == nil
+		}
+		return local && has("remote") && has("merge")
+	}
+	var sources []string // what the remotes fetch into start
+	for _, specs := range g.fetchRefspecs(dir) {
+		if src, ok := specs.source(full); ok {
+			sources = append(sources, src)
+		}
+	}
+	switch len(sources) {
+	case 0:
+		return local && (track || mode == "always")
+	case 1:
+		return mode != "simple" || sources[0] == "refs/heads/"+branch
+	}
+	return false // git calls that ambiguous
 }
 
 // takenByAnother reports whether git branch failed because the name or its
@@ -147,43 +209,51 @@ func (g *Git) addNewBranch(dir, branch, path, start string, track bool) error {
 // follows writes no config. It does nothing when branch names a commit
 // already, or when no one remote branch of that name stands out.
 func (g *Git) createGuessedBranch(dir, branch string) error {
-	refs := g.remoteBranches(dir, branch)
-	if len(refs) == 0 {
+	tracking := g.trackingBranches(dir, branch)
+	if len(tracking) == 0 {
 		return nil
 	}
 	if _, err := g.Runner.RunInDir(dir, "git", "rev-parse", "--verify", "--quiet", branch+"^{commit}"); err == nil {
 		return nil
 	}
-	ref := refs[0]
-	if len(refs) > 1 {
-		remote, _ := g.Runner.RunInDir(dir, "git", "config", "--get", "checkout.defaultRemote")
-		ref = "refs/remotes/" + strings.TrimSpace(remote) + "/" + branch
-		if !slices.Contains(refs, ref) {
-			return nil
+	var ref string
+	if len(tracking) == 1 {
+		for _, only := range tracking {
+			ref = only
 		}
+	} else {
+		remote, _ := g.Runner.RunInDir(dir, "git", "config", "--get", "checkout.defaultRemote")
+		ref = tracking[strings.TrimSpace(remote)]
+	}
+	if ref == "" {
+		return nil
 	}
 	_, err := g.createBranch(dir, branch, ref, false)
 	return err
 }
 
-// remoteBranches are the tracking refs of branch, one per remote that has
-// it. A remote's name may hold slashes.
-func (g *Git) remoteBranches(dir, branch string) []string {
-	out, err := g.Runner.RunInDir(dir, "git", "remote")
-	remotes := strings.Fields(out)
-	if err != nil || len(remotes) == 0 {
+// trackingBranches are, by remote, the refs that are there for the remotes'
+// branch of that name: where each remote's fetch refspecs put it.
+func (g *Git) trackingBranches(dir, branch string) map[string]string {
+	tracking := map[string]string{}
+	for remote, specs := range g.fetchRefspecs(dir) {
+		if ref, ok := specs.destination("refs/heads/" + branch); ok {
+			tracking[remote] = ref
+		}
+	}
+	if len(tracking) == 0 {
 		return nil
 	}
-	want := make([]string, len(remotes))
-	for i, remote := range remotes {
-		want[i] = "refs/remotes/" + remote + "/" + branch
-	}
-	out, err = g.Runner.RunInDir(dir, "git", append([]string{"for-each-ref", "--format=%(refname)"}, want...)...)
+	args := []string{"for-each-ref", "--format=%(refname)"}
+	args = append(args, slices.Sorted(maps.Values(tracking))...)
+	out, err := g.Runner.RunInDir(dir, "git", args...)
 	if err != nil {
 		return nil
 	}
-	// A pattern also matches the refs under it.
-	return slices.DeleteFunc(strings.Fields(out), func(ref string) bool { return !slices.Contains(want, ref) })
+	// A pattern also matches the refs under it, which are other names.
+	there := strings.Fields(out)
+	maps.DeleteFunc(tracking, func(_, ref string) bool { return !slices.Contains(there, ref) })
+	return tracking
 }
 
 // DeleteLocalBranch deletes a local branch

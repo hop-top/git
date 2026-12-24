@@ -23,7 +23,7 @@ func TestCreateWorktree_LinkExistingBranch(t *testing.T) {
 	err := g.CreateWorktree("/hub", "existing-branch", "/path/to/worktree", "", false, "")
 	assert.NoError(t, err)
 	assert.Equal(t, []string{
-		"/hub:git remote",
+		`/hub:git config -z --get-regexp ^remote\..*\.fetch$`,
 		"/hub:git worktree add /path/to/worktree existing-branch",
 	}, runner.commands)
 }
@@ -44,7 +44,7 @@ func TestCreateWorktree_CreateNewBranch(t *testing.T) {
 	err := g.CreateWorktree("/hub", "new-branch", "/path/to/worktree", "HEAD", false, "")
 	assert.NoError(t, err)
 	assert.Equal(t, []string{
-		"/hub:git remote",
+		`/hub:git config -z --get-regexp ^remote\..*\.fetch$`,
 		"/hub:git worktree add /path/to/worktree new-branch",
 		"/hub:git rev-parse --verify refs/heads/new-branch",
 		"/hub:git rev-parse --git-common-dir",
@@ -71,7 +71,7 @@ func TestCreateWorktree_CreateNewBranchFromBase(t *testing.T) {
 	err := g.CreateWorktree("/hub", "feature-branch", "/path/to/worktree", "develop", false, "")
 	assert.NoError(t, err)
 	assert.Equal(t, []string{
-		"/hub:git remote",
+		`/hub:git config -z --get-regexp ^remote\..*\.fetch$`,
 		"/hub:git worktree add /path/to/worktree feature-branch",
 		"/hub:git rev-parse --verify refs/heads/feature-branch",
 		"/hub:git rev-parse --git-common-dir",
@@ -139,7 +139,7 @@ func TestCreateWorktree_BothCallsFail(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "permission denied")
 	assert.Equal(t, []string{
-		"/hub:git remote",
+		`/hub:git config -z --get-regexp ^remote\..*\.fetch$`,
 		"/hub:git worktree add /path/to/worktree bad-branch",
 		"/hub:git rev-parse --verify refs/heads/bad-branch",
 		"/hub:git rev-parse --git-common-dir",
@@ -168,7 +168,7 @@ func TestCreateWorktree_BranchExistsButCheckedOut(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "already checked out")
 	assert.Equal(t, []string{
-		"/hub:git remote",
+		`/hub:git config -z --get-regexp ^remote\..*\.fetch$`,
 		"/hub:git worktree add /path/to/worktree my-branch",
 		"/hub:git rev-parse --verify refs/heads/my-branch",
 	}, runner.commands)
@@ -231,7 +231,7 @@ func TestCreateWorktree_SetsUpstreamTracking(t *testing.T) {
 	// --track is a boolean flag; the upstream is the start-point. When
 	// trackBranch is set, it supersedes base and is the only one.
 	assert.Equal(t, []string{
-		"/hub:git remote",
+		`/hub:git config -z --get-regexp ^remote\..*\.fetch$`,
 		"/hub:git worktree add /path/to/worktree main",
 		"/hub:git rev-parse --verify refs/heads/main",
 		"/hub:git rev-parse --git-common-dir",
@@ -258,7 +258,7 @@ func TestCreateWorktree_NoTrackingWhenEmpty(t *testing.T) {
 	err := g.CreateWorktree("/hub", "feature", "/path/to/worktree", "develop", false, "")
 	assert.NoError(t, err)
 	assert.Equal(t, []string{
-		"/hub:git remote",
+		`/hub:git config -z --get-regexp ^remote\..*\.fetch$`,
 		"/hub:git worktree add /path/to/worktree feature",
 		"/hub:git rev-parse --verify refs/heads/feature",
 		"/hub:git rev-parse --git-common-dir",
@@ -413,7 +413,7 @@ func TestWorktreeAdd(t *testing.T) {
 	err := g.WorktreeAdd("/hopspace", "feat", "/hopspace/feat")
 	assert.NoError(t, err)
 	assert.Equal(t, []string{
-		"/hopspace:git remote",
+		`/hopspace:git config -z --get-regexp ^remote\..*\.fetch$`,
 		"/hopspace:git worktree add /hopspace/feat feat",
 	}, runner.commands)
 }
