@@ -3,7 +3,6 @@ package cmd
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,11 +13,6 @@ import (
 	"hop.top/git/internal/services"
 	"hop.top/git/internal/state"
 )
-
-func sorted(s []string) []string {
-	slices.Sort(s)
-	return s
-}
 
 // env records ports, volumes and volume data for the worktree of branch of
 // the hub spelled via, whose directory is dir.
