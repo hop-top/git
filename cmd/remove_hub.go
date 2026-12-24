@@ -90,7 +90,7 @@ func removeHub(fs afero.Fs, hubPath string, deleteVolumes bool) []removeRecord {
 		if stErr != nil {
 			output.Warn("Failed to update state: %v", stErr)
 		} else {
-			output.Info("Removed %s", stateRemoval(repoID, hubPath, otherHubs))
+			output.Info("Removed %s", stateRemoval(repoID, gone, otherHubs))
 		}
 		stErr = nil
 	}
@@ -121,10 +121,8 @@ func removeHub(fs afero.Fs, hubPath string, deleteVolumes bool) []removeRecord {
 			rec, kept = keepOrDeleteHubVolumes(fs, rec, gone.hubVolumes(fs, d.path), deleteVolumes, kept)
 		}
 		dropHubHopspaceRecords(fs, d, gone)
-		for _, path := range gone.paths {
-			if _, err := services.DropHubEnvEntries(fs, d.path, path); err != nil {
-				output.Warn("Failed to update ports and volumes: %v", err)
-			}
+		if _, err := services.DropEnvEntriesWhere(fs, d.path, gone.owns); err != nil {
+			output.Warn("Failed to update ports and volumes: %v", err)
 		}
 		output.Hint("%s", d.hint(len(volumeDataIn(fs, d.path, d.path)) > 0))
 		recs = append(recs, rec)
@@ -181,13 +179,10 @@ func dropHubHopspaceRecords(fs afero.Fs, d dataHomeHopspace, gone removedHub) {
 	}
 	hs, err := hop.LoadHopspace(fs, d.path)
 	var keys []string
-	for _, path := range gone.paths {
-		if err != nil {
-			break
-		}
-		var dropped []string
-		dropped, err = hs.DropHubRecords(path)
-		keys = append(keys, dropped...)
+	if err == nil {
+		keys, err = hs.DropRecords(gone.paths[0], func(_ string, e config.HopspaceBranch) bool {
+			return gone.owns(e.Hub, e.Path)
+		})
 	}
 	if len(keys) > 0 {
 		output.Info("Dropped %d record(s) of hub %s from %s", len(keys), gone.paths[0], filepath.Join(d.path, "hop.json"))
@@ -210,9 +205,9 @@ func previewHubHopspaceRecords(fs afero.Fs, d dataHomeHopspace, gone removedHub)
 	keys := map[string]bool{}
 	for _, path := range gone.paths {
 		for _, k := range hs.HubRecords(path) {
-			// Through a symlink that goes alone, the records of the
-			// directory it leads to stay.
-			if e, ok := hs.Config.Branches[k]; !ok || e.Hub == "" || gone.is(e.Hub) {
+			// Not those of the directory a link that goes alone leads
+			// to, nor of worktrees that are not this hub's.
+			if e, ok := hs.Config.Branches[k]; !ok || e.Hub == "" || gone.owns(e.Hub, e.Path) {
 				keys[k] = true
 			}
 		}
@@ -231,7 +226,7 @@ func otherHubsInState(st *state.State, repoID string, gone removedHub) bool {
 		return false
 	}
 	for _, h := range repo.Hubs {
-		if h != nil && !gone.is(h.Path) {
+		if h != nil && !gone.drops(h.Path) {
 			return true
 		}
 	}
@@ -239,22 +234,41 @@ func otherHubsInState(st *state.State, repoID string, gone removedHub) bool {
 }
 
 // removeHubFromState takes the removed hub, under each of its paths, and
-// its worktrees out of repoID.
+// its worktrees out of repoID. What a mixed spelling records for other
+// worktrees stays, and so does its hub entry.
 func removeHubFromState(st *state.State, repoID string, gone removedHub) error {
-	err := st.RemoveHub(repoID, gone.paths[0])
-	for _, path := range gone.paths[1:] {
-		// The repository goes with its last hub.
-		if err == nil && st.Repositories[repoID] != nil {
-			err = st.RemoveHub(repoID, path)
+	if st.Repositories[repoID] == nil {
+		return st.RemoveHub(repoID, gone.paths[0]) // says so
+	}
+	for _, path := range gone.paths {
+		repo := st.Repositories[repoID]
+		if repo == nil {
+			break // it went with its last hub
+		}
+		if gone.drops(path) {
+			if err := st.RemoveHub(repoID, path); err != nil {
+				return err
+			}
+			continue
+		}
+		for key, wt := range repo.Worktrees {
+			if wt != nil && state.WorktreeKey(wt.HubPath) == path && gone.owns(wt.HubPath, wt.Path) {
+				delete(repo.Worktrees, key)
+			}
 		}
 	}
-	return err
+	return nil
 }
 
-// stateRemoval says what removing the hub at hubPath takes out of state:
-// the whole repository, or only this hub when others stay.
-func stateRemoval(repoID, hubPath string, otherHubs bool) string {
-	if otherHubs {
+// stateRemoval says what removing the hub gone takes out of state: the
+// whole repository, this hub when others stay, or only its worktrees when
+// more than them is recorded under its path.
+func stateRemoval(repoID string, gone removedHub, otherHubs bool) string {
+	hubPath := gone.paths[0]
+	switch {
+	case !gone.drops(hubPath):
+		return fmt.Sprintf("the worktrees of hub %s from state (what else is recorded under it stays)", hubPath)
+	case otherHubs:
 		return fmt.Sprintf("hub %s from state ('%s' keeps its other hubs)", hubPath, repoID)
 	}
 	return fmt.Sprintf("'%s' from state", repoID)
@@ -304,29 +318,6 @@ func (d dataHomeHopspace) reason() string {
 	}
 }
 
-// hint says what becomes of a kept hopspace. volumes is whether it holds
-// volume data, to be looked at before deleting it by hand.
-func (d dataHomeHopspace) hint(volumes bool) string {
-	switch {
-	case d.stateErr != nil:
-		return "repair state.json; it is removed along with the last hub that uses it"
-	case len(d.usedBy) == 0:
-		hint := "delete it by hand once no worktree links into it"
-		if volumes {
-			hint += " and its volume data is not needed"
-		}
-		return joinHint(d.goneHint, hint)
-	case d.doubt != "":
-		return joinHint(d.doubt+": while that holds, removing the last hub that uses it keeps it too", d.goneHint)
-	}
-	return "it is removed along with the last hub that uses it"
-}
-
-// joinHint joins the parts of a hint that are not empty.
-func joinHint(parts ...string) string {
-	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), "; ")
-}
-
 // record is the hopspace's remove record: removed, or kept and why.
 func (d dataHomeHopspace) record(removed bool) removeRecord {
 	rec := removeRecord{Kind: removeKindHopspace, Path: d.path, Removed: removed}
@@ -368,6 +359,9 @@ func dataHomeHopspaceFor(fs afero.Fs, st *state.State, stErr error, hub *hop.Hub
 			hubs = append(hubs, hopspaceHub{path: p, recorded: hubEntriesAt(st, p)})
 		}
 	}
+	if len(gone.mixed) > 0 {
+		d.mayBeUsed("worktrees that are not this hub's are recorded under %s, so a hub that cannot be placed may use it", gone.mixed[0])
+	}
 	// The first hub found gone, when that is why the hopspace is in doubt.
 	var missing *hopspaceHub
 	for _, h := range hubs {
@@ -406,31 +400,6 @@ func dataHomeHopspaceFor(fs afero.Fs, st *state.State, stErr error, hub *hop.Hub
 		d.goneHint = goneHubHint(fs, *missing, d.usedBy, gone)
 	}
 	return d
-}
-
-// goneHubHint says what forgets h, a hub that keeps the hopspace for
-// being gone, or "" when nothing does: prune goes by state, doctor takes
-// those state has lost. usedBy and gone are the hubs that use the
-// hopspace and the one removed. Only what can be run is named.
-func goneHubHint(fs afero.Fs, h hopspaceHub, usedBy []string, gone removedHub) string {
-	const deleted = "if that hub was deleted, "
-	if len(h.recorded) == 0 {
-		// doctor finds it from a hub that uses the hopspace.
-		if len(usedBy) == 0 {
-			return ""
-		}
-		return deleted + "'git hop doctor --fix' in another hub forgets it"
-	}
-	// prune without --all runs in a hub of the repository.
-	left := len(usedBy) > 0 || slices.ContainsFunc(h.recorded, func(e hubEntry) bool {
-		return slices.ContainsFunc(e.repo.Hubs, func(o *state.HubState) bool {
-			return o != nil && !gone.is(o.Path) && hop.IsHub(fs, o.Path)
-		})
-	})
-	if !left {
-		return deleted + "'git hop prune --all' forgets it"
-	}
-	return deleted + "'git hop prune' (in another hub, or with --all) forgets it"
 }
 
 // mayBeUsed keeps the first reason found to doubt that no hub uses d.

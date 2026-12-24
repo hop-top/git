@@ -177,7 +177,7 @@ func previewRemoveHub(fs afero.Fs, hubPath string, noPrompt, deleteVolumes bool)
 	st, stErr := state.LoadState(fs)
 	gone := removedHubAt(fs, st, hub, hubPath)
 	if stErr == nil && st.Repositories[repoID] != nil {
-		output.Info("[dry-run] Would remove %s", stateRemoval(repoID, hubPath, otherHubsInState(st, repoID, gone)))
+		output.Info("[dry-run] Would remove %s", stateRemoval(repoID, gone, otherHubsInState(st, repoID, gone)))
 	}
 	d := dataHomeHopspaceFor(fs, st, stErr, hub, gone)
 	switch {
