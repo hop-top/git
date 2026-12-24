@@ -3,6 +3,7 @@ package services
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -22,6 +23,15 @@ func TestCopyIgnored_SkipsVirtualEnvironments(t *testing.T) {
 		}
 	}
 	g := &fakeIgnoredGit{out: "!! .venv/\n!! tools/"}
+	want := []IgnoredSkip{{Path: ".venv", Reason: SkipVenv}, {Path: filepath.Join("tools", "env"), Reason: SkipVenv}}
+
+	preview, err := CopyIgnored(afero.NewOsFs(), g, src, dst, IgnoredCopyOptions{DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(preview.Skipped, want) {
+		t.Errorf("dry run skipped = %+v", preview.Skipped)
+	}
 
 	res, err := CopyIgnored(afero.NewOsFs(), g, src, dst, IgnoredCopyOptions{})
 	if err != nil {
@@ -36,7 +46,7 @@ func TestCopyIgnored_SkipsVirtualEnvironments(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dst, "tools", "keep")); err != nil {
 		t.Errorf("tools/keep not copied: %v", err)
 	}
-	if len(res.Skipped) != 1 || res.Skipped[0].Reason != SkipVenv || res.Skipped[0].Path != ".venv" {
+	if !slices.Equal(res.Skipped, want) {
 		t.Errorf("skipped = %+v", res.Skipped)
 	}
 }

@@ -303,6 +303,12 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 			continue
 		}
 
+		if info.IsDir() {
+			for _, nested := range nestedVenvs(fs, srcPath, rel, excluder) {
+				res.Skipped = append(res.Skipped, IgnoredSkip{Path: nested, Reason: SkipVenv})
+			}
+		}
+
 		if opts.DryRun {
 			res.Copied = append(res.Copied, rel)
 			continue
@@ -328,6 +334,31 @@ func CopyIgnored(fs afero.Fs, g StatusRunner, srcWorktree, dstWorktree string, o
 	}
 
 	return res, nil
+}
+
+// nestedVenvs returns the virtual environments below src, the directory at
+// rel, which copyIgnoredDir leaves out. Ones excluder leaves out anyway, and
+// unreadable directories, are not listed.
+func nestedVenvs(fs afero.Fs, src, rel string, excluder *IgnoredCopyExcluder) []string {
+	var venvs []string
+	_ = afero.Walk(fs, src, func(path string, info os.FileInfo, err error) error {
+		if err != nil || path == src || !info.IsDir() {
+			return nil
+		}
+		below, err := filepath.Rel(src, path)
+		if err != nil {
+			return nil
+		}
+		switch child := filepath.Join(rel, below); {
+		case excluder.Excluded(filepath.ToSlash(child)):
+			return filepath.SkipDir
+		case isVenv(fs, path):
+			venvs = append(venvs, child)
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	return venvs
 }
 
 // entrySize returns the byte size of a file, or the recursive size of a
