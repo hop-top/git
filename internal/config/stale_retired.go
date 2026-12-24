@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"hop.top/git/internal/git"
 )
 
 // Keys of retired settings. git-hop reads none of them. global.json had
@@ -75,6 +77,25 @@ type StaleRetiredSetting struct {
 type ConfigScope struct {
 	flag string
 	gc   *GitConfig
+	// dir is the repository of a --local scope, "" for --global.
+	dir string
+}
+
+// write runs a git config command that changes the scope; a repository's
+// takes its turn with the other writers of that config (git.WriteConfig).
+func (s ConfigScope) write(args ...string) error {
+	run := func() error {
+		_, err := s.gc.RunCmd(args...)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+		}
+		return err
+	}
+	if s.dir == "" {
+		return run()
+	}
+	return git.WriteConfig(git.New(), s.dir, run)
 }
 
 // String is the scope's git config option, "--global" or "--local".
@@ -114,7 +135,7 @@ func HubScope(hubPath string) (ConfigScope, bool) {
 	if _, err := gc.RunCmd("rev-parse", "--git-dir"); err != nil {
 		return ConfigScope{}, false
 	}
-	return ConfigScope{flag: "--local", gc: gc}, true
+	return ConfigScope{flag: "--local", gc: gc, dir: dir}, true
 }
 
 // StaleRetiredSettings lists the retired settings set in the scope, with
@@ -159,7 +180,7 @@ func canonicalKey(key string) string {
 
 // RemoveStaleRetiredSetting unsets every value of key in the scope.
 func (s ConfigScope) RemoveStaleRetiredSetting(key string) error {
-	if _, err := s.gc.RunCmd("config", s.flag, "--unset-all", key); err != nil {
+	if err := s.write("config", s.flag, "--unset-all", key); err != nil {
 		return fmt.Errorf("unset %s: %w", key, err)
 	}
 	return nil

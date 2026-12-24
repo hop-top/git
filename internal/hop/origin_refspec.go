@@ -33,7 +33,11 @@ func RestoreOriginFetchRefspec(g git.GitInterface, repoPath string) (bool, error
 	if !MissingOriginFetchRefspec(g, repoPath) {
 		return false, nil
 	}
-	if _, err := g.RunInDir(repoPath, "git", "config", "remote.origin.fetch", OriginFetchRefspec); err != nil {
+	err := git.WriteConfig(g, repoPath, func() error {
+		_, err := g.RunInDir(repoPath, "git", "config", "remote.origin.fetch", OriginFetchRefspec)
+		return err
+	})
+	if err != nil {
 		return false, err
 	}
 	return true, nil

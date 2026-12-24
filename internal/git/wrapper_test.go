@@ -22,7 +22,7 @@ func TestCreateWorktree_LinkExistingBranch(t *testing.T) {
 	// Success case - existing branch links successfully
 	err := g.CreateWorktree("/hub", "existing-branch", "/path/to/worktree", "", false, "")
 	assert.NoError(t, err)
-	assert.Equal(t, 1, runner.callCount, "Should call git once")
+	assert.Equal(t, 2, runner.callCount, "Should look for a remote branch, then link")
 	assert.Contains(t, runner.lastCommand, "worktree add /path/to/worktree existing-branch")
 }
 
@@ -36,12 +36,13 @@ func TestCreateWorktree_CreateNewBranch(t *testing.T) {
 
 	// First call fails (branch doesn't exist), rev-parse confirms it doesn't exist, then create
 	runner.errors["/hub:git worktree add /path/to/worktree new-branch"] = fmt.Errorf("branch not found")
+	runner.once = map[string]bool{"/hub:git worktree add /path/to/worktree new-branch": true}
 	runner.errors["/hub:git rev-parse --verify refs/heads/new-branch"] = fmt.Errorf("not a valid ref")
 
 	err := g.CreateWorktree("/hub", "new-branch", "/path/to/worktree", "HEAD", false, "")
 	assert.NoError(t, err)
-	assert.Equal(t, 3, runner.callCount, "Should call git three times - link attempt, rev-parse check, then create")
-	assert.Contains(t, runner.lastCommand, "worktree add -b new-branch /path/to/worktree HEAD")
+	assert.Contains(t, runner.commands, "/hub:git branch new-branch HEAD")
+	assert.Contains(t, runner.lastCommand, "worktree add /path/to/worktree new-branch")
 }
 
 // TestCreateWorktree_CreateNewBranchFromBase tests creating with custom base
@@ -54,12 +55,13 @@ func TestCreateWorktree_CreateNewBranchFromBase(t *testing.T) {
 
 	// First call fails, rev-parse confirms branch doesn't exist, then creates with custom base
 	runner.errors["/hub:git worktree add /path/to/worktree feature-branch"] = fmt.Errorf("branch not found")
+	runner.once = map[string]bool{"/hub:git worktree add /path/to/worktree feature-branch": true}
 	runner.errors["/hub:git rev-parse --verify refs/heads/feature-branch"] = fmt.Errorf("not a valid ref")
 
 	err := g.CreateWorktree("/hub", "feature-branch", "/path/to/worktree", "develop", false, "")
 	assert.NoError(t, err)
-	assert.Equal(t, 3, runner.callCount)
-	assert.Contains(t, runner.lastCommand, "worktree add -b feature-branch /path/to/worktree develop")
+	assert.Contains(t, runner.commands, "/hub:git branch feature-branch develop")
+	assert.Contains(t, runner.lastCommand, "worktree add /path/to/worktree feature-branch")
 }
 
 // TestCreateWorktree_ForceCreate tests forcing branch creation
@@ -73,8 +75,11 @@ func TestCreateWorktree_ForceCreate(t *testing.T) {
 	// With forceCreate=true, should create directly without trying to link
 	err := g.CreateWorktree("/hub", "forced-branch", "/path/to/worktree", "HEAD", true, "")
 	assert.NoError(t, err)
-	assert.Equal(t, 1, runner.callCount, "Should call git once with -b flag")
-	assert.Contains(t, runner.lastCommand, "worktree add -b forced-branch /path/to/worktree HEAD")
+	assert.Equal(t, []string{
+		"/hub:git rev-parse --git-common-dir",
+		"/hub:git branch forced-branch HEAD",
+		"/hub:git worktree add /path/to/worktree forced-branch",
+	}, runner.commands)
 }
 
 // TestCreateWorktree_ForceCreateWithoutBase tests forcing creation without base
@@ -87,9 +92,8 @@ func TestCreateWorktree_ForceCreateWithoutBase(t *testing.T) {
 
 	err := g.CreateWorktree("/hub", "forced-branch", "/path/to/worktree", "", true, "")
 	assert.NoError(t, err)
-	assert.Equal(t, 1, runner.callCount)
-	assert.Contains(t, runner.lastCommand, "worktree add -b forced-branch /path/to/worktree")
-	assert.NotContains(t, runner.lastCommand, "HEAD", "Should not include base when empty")
+	assert.Contains(t, runner.commands, "/hub:git branch forced-branch HEAD")
+	assert.Equal(t, "/hub:git worktree add /path/to/worktree forced-branch", runner.lastCommand)
 }
 
 // TestCreateWorktree_BothCallsFail tests when both link and create fail
@@ -101,6 +105,7 @@ func TestCreateWorktree_BothCallsFail(t *testing.T) {
 	g := &Git{Runner: runner}
 
 	// All calls fail: link attempt, rev-parse shows branch doesn't exist, create also fails
+	runner.errors["/hub:git branch bad-branch HEAD"] = fmt.Errorf("permission denied")
 	runner.errors["/hub:git worktree add /path/to/worktree bad-branch"] = fmt.Errorf("branch not found")
 	runner.errors["/hub:git rev-parse --verify refs/heads/bad-branch"] = fmt.Errorf("not a valid ref")
 	runner.errors["/hub:git worktree add -b bad-branch /path/to/worktree HEAD"] = fmt.Errorf("permission denied")
@@ -108,7 +113,7 @@ func TestCreateWorktree_BothCallsFail(t *testing.T) {
 	err := g.CreateWorktree("/hub", "bad-branch", "/path/to/worktree", "HEAD", false, "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "permission denied")
-	assert.Equal(t, 3, runner.callCount, "Should try link, rev-parse, then create")
+	assert.Equal(t, "/hub:git worktree add -b bad-branch /path/to/worktree HEAD", runner.lastCommand)
 }
 
 // TestCreateWorktree_BranchExistsButCheckedOut tests when branch exists but is already checked out
@@ -127,7 +132,7 @@ func TestCreateWorktree_BranchExistsButCheckedOut(t *testing.T) {
 	err := g.CreateWorktree("/hub", "my-branch", "/path/to/worktree", "HEAD", false, "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "already checked out")
-	assert.Equal(t, 2, runner.callCount, "Should try link and rev-parse, but not -b since branch exists")
+	assert.Equal(t, 3, runner.callCount, "Should look for a remote branch, link and rev-parse, but create nothing since the branch exists")
 }
 
 // TestCreateWorktree_ForceCreateFails tests when forced creation fails
@@ -138,12 +143,14 @@ func TestCreateWorktree_ForceCreateFails(t *testing.T) {
 	}
 	g := &Git{Runner: runner}
 
+	runner.errors["/hub:git branch fail-branch HEAD"] = fmt.Errorf("disk full")
 	runner.errors["/hub:git worktree add -b fail-branch /path/to/worktree HEAD"] = fmt.Errorf("disk full")
 
 	err := g.CreateWorktree("/hub", "fail-branch", "/path/to/worktree", "HEAD", true, "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "disk full")
-	assert.Equal(t, 1, runner.callCount, "Should only try once with forceCreate")
+	assert.Equal(t, "/hub:git worktree add -b fail-branch /path/to/worktree HEAD", runner.lastCommand,
+		"git worktree add reports what git branch refused")
 }
 
 // TestCreateWorktree_EmptyParameters tests with empty/invalid parameters
@@ -170,17 +177,15 @@ func TestCreateWorktree_SetsUpstreamTracking(t *testing.T) {
 
 	// First call fails (branch doesn't exist), rev-parse confirms it doesn't exist, then create with tracking
 	runner.errors["/hub:git worktree add /path/to/worktree main"] = fmt.Errorf("branch not found")
+	runner.once = map[string]bool{"/hub:git worktree add /path/to/worktree main": true}
 	runner.errors["/hub:git rev-parse --verify refs/heads/main"] = fmt.Errorf("not a valid ref")
 
 	err := g.CreateWorktree("/hub", "main", "/path/to/worktree", "HEAD", false, "origin/main")
 	assert.NoError(t, err)
-	assert.Equal(t, 3, runner.callCount, "Should call git three times")
-	// --track is a boolean flag in git-worktree(1); the upstream is the
-	// positional <commit-ish>. When trackBranch is set, it supersedes base
-	// and is the only positional. See wrapper.go CreateWorktree.
-	assert.Contains(t, runner.lastCommand, "worktree add -b main /path/to/worktree --track origin/main")
-	assert.NotContains(t, runner.lastCommand, "--track origin/main HEAD",
-		"must not append base after --track <upstream> — git rejects with exit 129")
+	// --track is a boolean flag; the upstream is the start-point. When
+	// trackBranch is set, it supersedes base and is the only one.
+	assert.Contains(t, runner.commands, "/hub:git branch --track main origin/main")
+	assert.Equal(t, "/hub:git worktree add /path/to/worktree main", runner.lastCommand)
 }
 
 // TestCreateWorktree_NoTrackingWhenEmpty tests that --track is omitted when trackBranch is empty
@@ -193,14 +198,14 @@ func TestCreateWorktree_NoTrackingWhenEmpty(t *testing.T) {
 
 	// First call fails (branch doesn't exist), rev-parse confirms it doesn't exist, then create without tracking
 	runner.errors["/hub:git worktree add /path/to/worktree feature"] = fmt.Errorf("branch not found")
+	runner.once = map[string]bool{"/hub:git worktree add /path/to/worktree feature": true}
 	runner.errors["/hub:git rev-parse --verify refs/heads/feature"] = fmt.Errorf("not a valid ref")
 
 	err := g.CreateWorktree("/hub", "feature", "/path/to/worktree", "develop", false, "")
 	assert.NoError(t, err)
-	assert.Equal(t, 3, runner.callCount, "Should call git three times")
 	// Verify the create command does NOT include --track flag
-	assert.Contains(t, runner.lastCommand, "worktree add -b feature /path/to/worktree develop")
-	assert.NotContains(t, runner.lastCommand, "--track")
+	assert.Contains(t, runner.commands, "/hub:git branch feature develop")
+	assert.NotContains(t, strings.Join(runner.commands, "\n"), "--track")
 }
 
 // TestDeleteLocalBranch tests force-deleting a local branch
@@ -347,7 +352,7 @@ func TestWorktreeAdd(t *testing.T) {
 	err := g.WorktreeAdd("/hopspace", "feat", "/hopspace/feat")
 	assert.NoError(t, err)
 	assert.Contains(t, runner.lastCommand, "worktree add /hopspace/feat feat")
-	assert.Equal(t, 1, runner.callCount)
+	assert.Equal(t, 2, runner.callCount, "Should look for a remote branch, then add")
 }
 
 // TestWorktreeAdd_Error propagates git failures
@@ -369,6 +374,10 @@ type MockRunner struct {
 	errors      map[string]error
 	callCount   int
 	lastCommand string
+	commands    []string
+	// once names the errors that only the first such call returns, as for
+	// a link attempt that succeeds once the branch is there.
+	once map[string]bool
 }
 
 func (m *MockRunner) Run(cmd string, args ...string) (string, error) {
@@ -381,8 +390,12 @@ func (m *MockRunner) RunInDir(dir string, cmd string, args ...string) (string, e
 	// Build key for lookups
 	key := dir + ":" + cmd + " " + strings.Join(args, " ")
 	m.lastCommand = key
+	m.commands = append(m.commands, key)
 
 	if err, exists := m.errors[key]; exists {
+		if m.once[key] {
+			delete(m.errors, key)
+		}
 		return "", err
 	}
 

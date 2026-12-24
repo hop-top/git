@@ -178,46 +178,34 @@ func WorktreeAdd(r CommandRunner, reason, dir string, args ...string) error {
 // If the branch exists and forceCreate is false, it links the existing branch.
 // If the branch doesn't exist or forceCreate is true, it creates a new branch from base (or HEAD if base is empty).
 // If trackBranch is specified, the new branch will track it (e.g., "origin/main").
+//
+// The worktree is always added for a branch that is there: its upstream is
+// written first, on its own (see WriteConfig).
 func (g *Git) CreateWorktree(hopspacePath, branch, path, base string, forceCreate bool, trackBranch string) error {
-	var args []string
-
 	if forceCreate {
-		// Force create a new branch
-		args = append(args, "-b", branch, path)
-		if base != "" {
-			args = append(args, base)
-		}
-	} else {
-		// Try to link existing branch, or create if it doesn't exist
-		args = append(args, path, branch)
+		return g.addNewBranch(hopspacePath, branch, path, base, false)
 	}
 
-	err := WorktreeAdd(g.Runner, g.worktreeLock, hopspacePath, args...)
-
-	// If linking failed because branch doesn't exist, try creating it
-	if err != nil && !forceCreate {
-		// Check if the branch already exists before using -b
-		_, branchExists := g.Runner.RunInDir(hopspacePath, "git", "rev-parse", "--verify", "refs/heads/"+branch)
-		if branchExists != nil {
-			// Branch doesn't exist, create it with -b.
-			// --track is a boolean flag per git-worktree(1); the upstream
-			// comes from the positional <commit-ish>. When trackBranch is
-			// set, it IS the start-point and supersedes base. Appending
-			// both --track and a separate <commit-ish> yields "too many
-			// positionals" → exit 129.
-			args = []string{"-b", branch, path}
-			switch {
-			case trackBranch != "":
-				args = append(args, "--track", trackBranch)
-			case base != "":
-				args = append(args, base)
-			}
-			err = WorktreeAdd(g.Runner, g.worktreeLock, hopspacePath, args...)
-		}
-		// If branch exists but worktree add failed, the original error stands
+	// Try to link existing branch, or create if it doesn't exist
+	if err := g.createGuessedBranch(hopspacePath, branch); err != nil {
+		return err
+	}
+	err := WorktreeAdd(g.Runner, g.worktreeLock, hopspacePath, path, branch)
+	if err == nil {
+		return nil
 	}
 
-	return err
+	// If linking failed because branch doesn't exist, create it
+	_, branchExists := g.Runner.RunInDir(hopspacePath, "git", "rev-parse", "--verify", "refs/heads/"+branch)
+	if branchExists == nil {
+		// The branch exists, so the original error stands
+		return err
+	}
+	// trackBranch, when set, is the start-point and supersedes base.
+	if trackBranch != "" {
+		return g.addNewBranch(hopspacePath, branch, path, trackBranch, true)
+	}
+	return g.addNewBranch(hopspacePath, branch, path, base, false)
 }
 
 // WorktreeRemove removes a worktree
@@ -258,6 +246,9 @@ func (g *Git) WorktreeListPorcelain(basePath string) (string, error) {
 // to re-register an orphan that exists on disk + in hop.json but is missing
 // from git's worktree registry.
 func (g *Git) WorktreeAdd(basePath, branch, path string) error {
+	if err := g.createGuessedBranch(basePath, branch); err != nil {
+		return err
+	}
 	_, err := g.Runner.RunInDir(basePath, "git", "worktree", "add", path, branch)
 	return err
 }
@@ -363,12 +354,6 @@ func (g *Git) GetCurrentBranch(dir string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(out), nil
-}
-
-// DeleteLocalBranch force-deletes a local branch
-func (g *Git) DeleteLocalBranch(dir, branch string) error {
-	_, err := g.Runner.RunInDir(dir, "git", "branch", "-D", branch)
-	return err
 }
 
 // HasRemoteBranch checks whether a branch exists on the remote.
@@ -510,12 +495,6 @@ func (g *Git) GetConfigRegex(dir, pattern string) (map[string]string, error) {
 // WorktreeMove moves a worktree to a new path
 func (g *Git) WorktreeMove(basePath, oldPath, newPath string) error {
 	_, err := g.Runner.RunInDir(basePath, "git", "worktree", "move", oldPath, newPath)
-	return err
-}
-
-// RenameBranch renames a local branch
-func (g *Git) RenameBranch(dir, oldBranch, newBranch string) error {
-	_, err := g.Runner.RunInDir(dir, "git", "branch", "-m", oldBranch, newBranch)
 	return err
 }
 

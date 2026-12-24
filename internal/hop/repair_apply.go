@@ -94,8 +94,11 @@ func (a *Applier) restoreFetchRefspec(action *Action) (bool, error) {
 	if refspec == "" {
 		return false, fmt.Errorf("restore-fetch-refspec action has empty NewValue")
 	}
-	if _, err := a.git.RunInDir(hubPath, "git", "config",
-		"--replace-all", "remote.origin.fetch", refspec); err != nil {
+	err := git.WriteConfig(a.git, hubPath, func() error {
+		_, err := a.git.RunInDir(hubPath, "git", "config", "--replace-all", "remote.origin.fetch", refspec)
+		return err
+	})
+	if err != nil {
 		return false, fmt.Errorf("git config: %w", err)
 	}
 	if _, err := a.git.RunInDir(hubPath, "git", git.FetchArgs("origin")...); err != nil {

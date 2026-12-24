@@ -46,8 +46,12 @@ func rekeyGitflowBranchConfig(g git.GitInterface, dir, oldBranch, newBranch stri
 		return false, fmt.Errorf("%s.* is already set; left %s.* as it is",
 			gitflowBranchSection(newBranch), gitflowBranchSection(oldBranch))
 	}
-	if _, err := g.RunInDir(dir, "git", "config", "--rename-section",
-		gitflowBranchSection(oldBranch), gitflowBranchSection(newBranch)); err != nil {
+	err := git.WriteConfig(g, dir, func() error {
+		_, err := g.RunInDir(dir, "git", "config", "--rename-section",
+			gitflowBranchSection(oldBranch), gitflowBranchSection(newBranch))
+		return err
+	})
+	if err != nil {
 		return false, err
 	}
 	return true, nil
@@ -76,7 +80,11 @@ func gitflowBaseKeys(g git.GitInterface, dir, base string) []string {
 func rebaseGitflowBranchConfig(g git.GitInterface, dir, oldBase, newBase string) (int, error) {
 	keys := gitflowBaseKeys(g, dir, oldBase)
 	for i, key := range keys {
-		if _, err := g.RunInDir(dir, "git", "config", key, newBase); err != nil {
+		err := git.WriteConfig(g, dir, func() error {
+			_, err := g.RunInDir(dir, "git", "config", key, newBase)
+			return err
+		})
+		if err != nil {
 			return i, err
 		}
 	}
