@@ -306,6 +306,11 @@ func (m *MockGit) CheckIgnore(dir string, paths []string) ([]git.IgnoreMatch, er
 	return make([]git.IgnoreMatch, len(paths)), nil
 }
 
+// PrecomposesUnicode reports that names are read as they are
+func (m *MockGit) PrecomposesUnicode(dir string) (bool, error) {
+	return false, nil
+}
+
 // IgnoreFiles reports no ignore files
 func (m *MockGit) IgnoreFiles(dir string) ([]string, error) {
 	return nil, nil
