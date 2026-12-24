@@ -103,6 +103,12 @@ func InitHopspace(fs afero.Fs, path, repoURI, org, repo, defaultBranch string) (
 // an earlier release keyed by branch are first moved to their worktree's
 // path (migrateSharedEntries), so fn only sees path keys there.
 func (h *Hopspace) Update(hubPath string, fn func(cfg *config.HopspaceConfig) error, opts ...config.WriteOption) error {
+	return h.update(hubPath, "", fn, opts...)
+}
+
+// update is Update for a change that knows the worktree at moved was the
+// hub's until it was moved from there (see migrateLocked).
+func (h *Hopspace) update(hubPath, moved string, fn func(cfg *config.HopspaceConfig) error, opts ...config.WriteOption) error {
 	return WithHopJSONLock(h.fs, h.Path, func() error {
 		cfg, err := config.NewLoader(h.fs).LoadHopspaceConfig(h.Path)
 		if err != nil {
@@ -112,7 +118,7 @@ func (h *Hopspace) Update(hubPath string, fn func(cfg *config.HopspaceConfig) er
 			cfg.Branches = make(map[string]config.HopspaceBranch)
 		}
 		if SharedHopspace(h.Path, hubPath) {
-			if err := h.migrateLocked(cfg, hubPath); err != nil {
+			if err := h.migrateLocked(cfg, hubPath, moved); err != nil {
 				return err
 			}
 		}
@@ -141,8 +147,7 @@ func (h *Hopspace) RegisterBranch(hubPath, branch, worktreePath string) error {
 		if old, _, ok := findEntry(cfg, h.Path, hubPath, branch, worktreePath); ok && old != key {
 			// The same worktree under another spelling of its path, or
 			// still under its branch.
-			cfg.Branches[key] = takeEntry(cfg, h.Path, hubPath, old)
-			renames[old] = key
+			rekeyEntry(cfg, h.Path, hubPath, old, key, renames)
 		}
 		entry := cfg.Branches[key]
 		entry.Exists = true
@@ -173,23 +178,31 @@ func (h *Hopspace) UnregisterBranch(hubPath, branch, worktreePath string) error 
 }
 
 // RenameBranch moves the record of the hub's worktree of oldBranch at
-// oldPath to newBranch at newPath; the rest of the entry carries over.
+// oldPath to newBranch at newPath; the rest of the entry carries over. A
+// record naming no hub gets the hub's and the branch's name, unless the
+// worktree is another known hub's.
 func (h *Hopspace) RenameBranch(hubPath, oldBranch, newBranch, oldPath, newPath string) error {
 	renames := make(map[string]string)
-	return h.Update(hubPath, func(cfg *config.HopspaceConfig) error {
+	return h.update(hubPath, oldPath, func(cfg *config.HopspaceConfig) error {
 		key, _, ok := findEntry(cfg, h.Path, hubPath, oldBranch, oldPath)
 		if !ok {
 			// Not in hopspace: silently skip, as UnregisterBranch does.
 			return errUnchanged
 		}
 		newKey := HopspaceKey(h.Path, hubPath, newPath, newBranch)
-		entry := takeEntry(cfg, h.Path, hubPath, key)
+		rekeyEntry(cfg, h.Path, hubPath, key, newKey, renames)
+		entry := cfg.Branches[newKey]
 		entry.Path = newPath
 		if entry.Branch != "" {
 			entry.Branch = newBranch
 		}
+		if entry.Hub == "" && SharedHopspace(h.Path, hubPath) {
+			if owner := worktreeOwner(h.fs, hubPath)(oldPath); owner == "" || state.SamePath(owner, hubPath) {
+				entry.Branch = newBranch
+				entry.Hub = state.WorktreeKey(hubPath)
+			}
+		}
 		cfg.Branches[newKey] = entry
-		renames[key] = newKey
 		return nil
 	}, config.RenamedBranches(renames))
 }
