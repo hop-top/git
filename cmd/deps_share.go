@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/spf13/afero"
 	"hop.top/git/internal/config"
@@ -42,24 +41,28 @@ func depsSharedScope(fs afero.Fs, hubPath, hopspacePath string, repo config.Repo
 		return scope
 	}
 
-	// whenGone is what clears the records of a deleted hub. A moved one
-	// has to go back: its worktrees are recorded at the old place, so
-	// their links from the new one can be missed.
+	// kept collects the hubs the user has to act on. whenGone is what
+	// clears the records of a deleted one.
+	var kept unreadHubs
 	addHub := func(path, whenGone string) {
 		if _, err := fs.Stat(path); errors.Is(err, os.ErrNotExist) {
-			scope.Unread = fmt.Sprintf("the hub %s, which may use it, is gone: move it back if it was moved; if it was deleted, run %s", path, whenGone)
+			kept.addGone(path, whenGone)
 			return
 		}
 		hub, err := hop.LoadHub(fs, path)
-		// The folder is there without it: nothing to repair, and the
-		// records stay as long as the folder does.
+		// The folder is there without it. A --global hub is its own bare
+		// repository, so what else is in there decides the advice.
 		if errors.Is(err, os.ErrNotExist) {
-			scope.Unread = fmt.Sprintf("the hub %s, which may use it, has no hop.json: if the folder is no longer a hub, "+
-				"move out anything needed and remove it, then move the hub back there if it was moved, or run %s", path, whenGone)
+			if mayHoldRepository(fs, path) {
+				kept.block("the hub %s, which may use it, has no hop.json but may still hold a repository or worktrees: "+
+					"do not remove it; restore its hop.json", path)
+				return
+			}
+			kept.addLeftover(path, whenGone)
 			return
 		}
 		if err != nil {
-			scope.Unread = fmt.Sprintf("the hub %s, which may use it, cannot be read (%v): repair its hop.json or make it readable", path, err)
+			kept.block("the hub %s, which may use it, cannot be read (%v): repair its hop.json or make it readable", path, err)
 			return
 		}
 		if state.SamePath(hop.ResolveHopspacePath(path, hub.Config.Repo), hopspacePath) {
@@ -86,6 +89,9 @@ func depsSharedScope(fs afero.Fs, hubPath, hopspacePath string, repo config.Repo
 		}
 		addHub(h.path, whenGone)
 	}
+	if reason := kept.reason(); reason != "" {
+		scope.Unread = reason
+	}
 	for _, rec := range records {
 		if filepath.IsAbs(rec.Path) {
 			scope.Sharing = append(scope.Sharing, rec.Path)
@@ -100,16 +106,4 @@ func depsSharedScope(fs afero.Fs, hubPath, hopspacePath string, repo config.Repo
 		}
 	}
 	return scope
-}
-
-// pruneCommandFor is the prune that drops every one of entries when run in
-// a hub of repoID. Plain prune covers that repository ID alone, and the
-// hubs sharing a hopspace can have others: the same org and repo under
-// another host.
-func pruneCommandFor(st *state.State, repoID string, entries []hubEntry) string {
-	current := st.Repositories[repoID]
-	if slices.ContainsFunc(entries, func(e hubEntry) bool { return e.repo != current }) {
-		return "git hop prune --all"
-	}
-	return "git hop prune"
 }

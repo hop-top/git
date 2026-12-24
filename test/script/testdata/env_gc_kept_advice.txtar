@@ -58,21 +58,24 @@ stdout 'Deleted 1 orphaned dependencies'
 exists ../hub2/hops/feat/node_modules/left/index
 cp ../hopspace.saved $WORK/data/o/r/hop.json
 
-# a moved hub: moving it back clears it, and its installs are still there
+# a moved hub: moving it back clears it, and its installs are still there.
+# The dry run named lists it
 exec git-hop add old
 exec git-hop remove --force --no-prompt old
 mv ../hub2 ../moved
 exec git-hop env gc --no-prompt
-stdout 'the hub .*hub2, which may use it, is gone: move it back if it was moved; if it was deleted, run git hop prune$'
+stdout 'the hub .*hub2, which may use it, is gone\. If moved, move it back; if its disk is not connected, reconnect it\. If deleted, run git hop prune --dry-run in this hub, check that every hub listed was deleted, then run git hop prune$'
 ! stdout 'Deleted [1-9]'
 exists ../moved/hops/feat/node_modules/left/index
+exec git-hop prune --dry-run
+stdout 'Would prune orphaned hub: .*hub2'
 
-# its folder back without hop.json, there is none to repair
+# its folder back with nothing of a repository in it: it may go
 mkdir ../hub2
 cp $WORK/package.json ../hub2/notes
 exec git-hop env gc --no-prompt
-stdout 'the hub .*hub2, which may use it, has no hop.json: if the folder is no longer a hub, move out anything needed and remove it, then move the hub back there if it was moved, or run git hop prune$'
-! stdout 'repair its hop.json'
+stdout 'the hub .*hub2, which may use it, is gone\. No hop.json or repository is left in .*hub2: move out anything needed and remove it\. If moved'
+! stdout 'restore its hop.json'
 ! stdout 'Deleted [1-9]'
 mv ../hub2/notes ../notes
 rm ../hub2
@@ -81,18 +84,58 @@ exec git-hop env gc --no-prompt
 stdout 'Deleted 1 orphaned dependencies'
 exists ../hub2/hops/feat/node_modules/left/index
 
-# the same folder, the hub having been deleted: the command clears it
+# the hub lost hop.json but is still the repository, with a commit nothing
+# else has: restoring the file is the advice, and keeps all of it
+cd ../hub2/hops/feat
+cp $WORK/package.json unpushed
+exec git add unpushed
+exec git commit -m unpushed
+cd $WORK/hub1
+exec git-hop add old
+exec git-hop remove --force --no-prompt old
+mv ../hub2/hop.json ../hop.json.saved
+exec git-hop env gc --no-prompt
+stdout 'the hub .*hub2, which may use it, has no hop.json but may still hold a repository or worktrees: do not remove it; restore its hop.json$'
+! stdout 'remove it\.'
+! stdout 'git hop prune'
+! stdout 'Deleted [1-9]'
+mv ../hop.json.saved ../hub2/hop.json
+exec git-hop env gc --no-prompt
+stdout 'Deleted 1 orphaned dependencies'
+exec git -C ../hub2/hops/feat log --format=%s -1
+stdout '^unpushed$'
+exists ../hub2/hops/feat/node_modules/left/index
+
+# a plain clone made where a deleted hub was holds a repository too
 cd ..
 exec git-hop --global https://a.example/o/r.git hub4
 cd hub1
 exec git-hop add old
 exec git-hop remove --force --no-prompt old
 rm ../hub4
-mkdir ../hub4
+exec git init ../hub4
 exec git-hop env gc --no-prompt
-stdout 'the hub .*hub4, which may use it, has no hop.json: .*, or run git hop prune$'
+stdout 'the hub .*hub4, which may use it, has no hop.json but may still hold a repository'
 ! stdout 'Deleted [1-9]'
 rm ../hub4
+
+# two gone hubs are both named, and the dry run lists both
+cd ..
+exec git-hop --global https://a.example/o/r.git hub5
+rm hub5
+exec git-hop --global https://a.example/o/r.git hub4b
+rm hub4b
+cd hub1
+exec git-hop env gc --no-prompt
+stdout 'the hubs .*, which may use it, are gone\. .*run git hop prune$'
+stdout 'the hubs .*hub4, .*which may use it'
+stdout 'the hubs .*hub4b.*which may use it'
+stdout 'the hubs .*hub5.*which may use it'
+! stdout 'Deleted [1-9]'
+exec git-hop prune --dry-run
+stdout 'Would prune orphaned hub: .*hub4\)'
+stdout 'Would prune orphaned hub: .*hub4b\)'
+stdout 'Would prune orphaned hub: .*hub5\)'
 exec git-hop prune
 exec git-hop env gc --no-prompt
 stdout 'Deleted 1 orphaned dependencies'
@@ -105,27 +148,14 @@ exec git-hop add old
 exec git-hop remove --force --no-prompt old
 rm ../hub3
 exec git-hop env gc --no-prompt
-stdout 'the hub .*hub3, which may use it, is gone: .*, run git hop prune --all$'
+stdout 'the hub .*hub3, which may use it, is gone\. .*If deleted, run git hop prune --all --dry-run, check that every hub listed was deleted, then run git hop prune --all$'
 ! stdout 'Deleted [1-9]'
+exec git-hop prune --all --dry-run
+stdout 'Would prune orphaned hub: .*hub3'
 exec git-hop prune --all
 exec git-hop env gc --no-prompt
 stdout 'Deleted 1 orphaned dependencies'
 exists ../hub2/hops/feat/node_modules/left/index
-
-# the same with its folder back without hop.json
-cd ..
-exec git-hop --global https://b.example/o/r.git hub5
-cd hub1
-exec git-hop add old
-exec git-hop remove --force --no-prompt old
-rm ../hub5
-mkdir ../hub5
-exec git-hop env gc --no-prompt
-stdout 'the hub .*hub5, which may use it, has no hop.json: .*, or run git hop prune --all$'
-rm ../hub5
-exec git-hop prune --all
-exec git-hop env gc --no-prompt
-stdout 'Deleted 1 orphaned dependencies'
 
 # a hub state.json has lost: doctor --fix forgets it
 cd ..
@@ -136,8 +166,10 @@ exec git-hop remove --force --no-prompt old
 rm $WORK/.local/state/git-hop/state.json
 rm ../hub6
 exec git-hop env gc --no-prompt
-stdout 'the hub .*hub6, which may use it, is gone: move it back if it was moved; if it was deleted, run git hop doctor --fix$'
+stdout 'the hub .*hub6, which may use it, is gone\. .*If deleted, run git hop doctor --fix --dry-run in this hub, check that every hub listed was deleted, then run git hop doctor --fix$'
 ! stdout 'Deleted [1-9]'
+exec git-hop doctor --fix --dry-run
+stderr 'belongs to hub .*hub6, which no longer exists'
 exec git-hop doctor --fix
 exec git-hop env gc --no-prompt
 stdout 'Deleted 1 orphaned dependencies'
