@@ -105,9 +105,7 @@ merge exits 1, leaving the worktree, its hop.json entry and its branch.`,
 		// Guard: for 2-arg form, cannot be inside source worktree when merging/removing it.
 		// (1-arg form requires being inside the source worktree to infer it.)
 		if len(args) == 2 {
-			absSrcPath, _ := filepath.Abs(srcPath)
-			absCwd, _ := filepath.Abs(cwd)
-			if absCwd == absSrcPath || strings.HasPrefix(absCwd, absSrcPath+string(filepath.Separator)) {
+			if cwdWithin(cwd, srcPath) {
 				output.Fatal("Cannot merge branch '%s': you are currently inside its worktree. Change to a different worktree first.", sourceBranch)
 			}
 		}

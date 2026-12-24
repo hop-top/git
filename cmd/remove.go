@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/afero"
 	"github.com/spf13/cobra"
@@ -179,8 +178,7 @@ $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/, and a hint says where.
 				// Guard: cannot remove worktree while inside it
 				guardBranchCfg := hub.Config.Branches[target]
 				absWorktree, _ := filepath.Abs(config.ResolveWorktreePath(guardBranchCfg.Path, hubPath))
-				absCwd, _ := filepath.Abs(cwd)
-				if absCwd == absWorktree || strings.HasPrefix(absCwd, absWorktree+string(filepath.Separator)) {
+				if cwdWithin(cwd, absWorktree) {
 					output.Fatal("Cannot remove branch '%s': you are currently inside its worktree. Change to a different worktree first.", target)
 				}
 
@@ -694,7 +692,6 @@ func collectMergedCandidates(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubP
 		defaultKey = wt.Key
 	}
 	defaultBranch := hub.Config.Repo.DefaultBranch
-	absCwd, _ := filepath.Abs(cwd)
 
 	for branch, branchCfg := range hub.Config.Branches {
 		// Skip the default branch unconditionally, under whatever name
@@ -707,7 +704,7 @@ func collectMergedCandidates(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubP
 		absWorktree, _ := filepath.Abs(worktreePath)
 
 		// Skip the worktree the user is currently inside.
-		if absCwd == absWorktree || strings.HasPrefix(absCwd, absWorktree+string(filepath.Separator)) {
+		if cwdWithin(cwd, absWorktree) {
 			skipped = append(skipped, mergedCandidate{
 				Branch:       branch,
 				WorktreePath: worktreePath,
@@ -752,7 +749,7 @@ func collectMergedCandidates(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubP
 		switch {
 		case wt.Branch == defaultBranch:
 			continue
-		case absCwd == absWorktree || strings.HasPrefix(absCwd, absWorktree+string(filepath.Separator)):
+		case cwdWithin(cwd, absWorktree):
 			c.Skip, c.Reason = true, "currently inside this worktree"
 		case wt.Missing:
 			c.Skip, c.Reason = true, "worktree path missing; run 'git hop prune' first"
