@@ -19,7 +19,10 @@ func TestCollectMergedCandidates_UnregisteredRebaseMergedIntoOrigin(t *testing.T
 	dir := staleLocalDefaultRepo(t)
 	// Free the hub checkout from feat so feat and other can have worktrees.
 	gitRun(t, dir, "checkout", "-q", "main")
-	wtRoot := t.TempDir()
+	// git reports a worktree with symlinks resolved, and TMPDIR may hold one
+	// (/var on macOS).
+	wtRoot, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	featPath := filepath.Join(wtRoot, "feat")
 	otherPath := filepath.Join(wtRoot, "other")
 	gitRun(t, dir, "worktree", "add", featPath, "feat")
