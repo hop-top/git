@@ -281,7 +281,8 @@ git-hop supports these package managers out of the box:
 | pnpm | pnpm-lock.yaml | pnpm-lock.yaml | node_modules |
 | yarn | yarn.lock | yarn.lock | node_modules |
 | Go | go.mod | go.sum | vendor |
-| pip | requirements.txt | requirements.txt | venv |
+| pip | requirements.txt | requirements.txt | venv (per worktree) |
+| uv | uv.lock | uv.lock | .venv (per worktree) |
 | cargo | Cargo.toml | Cargo.lock | target |
 | composer | composer.json | composer.lock | vendor |
 | bundler | Gemfile | Gemfile.lock | vendor/bundle |
@@ -335,7 +336,8 @@ An install with `file:`, `link:` or workspace dependencies has links out of
 in that worktree (marked with `node_modules/.git-hop-local`) instead of the
 store. `doctor` accepts it and `--fix` leaves it alone. pnpm installs always
 stay in the worktree: pnpm refuses to install through a link out of the
-project.
+project. Python virtual environments also stay in the worktree (see
+[Python virtual environments](dependency-sharing.md#python-virtual-environments)).
 - Orphaned dependencies (no branches using them)
 
 #### Auto-fix Issues

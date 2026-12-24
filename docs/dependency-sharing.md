@@ -129,6 +129,43 @@ content-addressable store, so a shared `node_modules` would gain little.
   install, made by an earlier release, is an error: `doctor --fix` gives the worktree its own install,
   and `git hop env gc` removes the store install once nothing links to it.
 
+### Python virtual environments
+
+A virtual environment holds absolute paths (in its scripts) and, after an
+editable install, its worktree's own project. It is never moved to the store
+or linked into another worktree: any install with a `pyvenv.cfg`, whatever
+the package manager, is a local install, handled as above.
+
+**pip** (`requirements.txt`): git-hop creates `venv/` in the worktree, with
+`python3` or else `python`, and runs the install command with it activated.
+An [install command override](#install-command-overrides) runs the same way,
+and a `pip` from outside a virtual environment refuses to run. Without a
+`requirements.txt`, nothing is created or installed, even with a `setup.py`.
+`pip` does not remove packages dropped from `requirements.txt`; delete
+`venv/` to rebuild it.
+
+**uv** (`uv.lock`): git-hop runs `uv sync --frozen`, which creates `.venv/`
+in the worktree. Packages are shared by uv's own cache, which clones or
+hard-links them into each environment. `uv.lock` wins over a
+`requirements.txt` or `setup.py` in the same folder. As for every package
+manager, only a lockfile at the worktree root is detected.
+`UV_PROJECT_ENVIRONMENT` is honoured when it names a directory inside the
+worktree. Set to anything else, the worktrees would share one environment,
+so git-hop warns and leaves uv to you. A custom package manager named `uv`
+replaces the built-in one, along with this behaviour.
+
+A virtual environment git-hop did not create (no `.git-hop-local`, not
+linked into the store) is yours: git-hop does not install into it, report it
+or replace it. To hand it back to git-hop, remove it.
+
+Without `python3`/`python` or `uv` in `PATH`, git-hop warns and skips that
+install; the command still succeeds.
+
+Earlier releases kept pip's `venv/` in the store and linked it into every
+worktree with the same `requirements.txt`, so they shared one environment.
+`git hop doctor` reports such worktrees, `doctor --fix` gives each its own,
+and `git hop env gc` removes the store copy once nothing links to it.
+
 ### Installs from earlier releases
 
 Earlier releases named each install after the directory and the hash,
@@ -204,7 +241,8 @@ git-hop includes built-in support for common package managers:
 | pnpm | pnpm-lock.yaml | pnpm-lock.yaml | node_modules (per worktree, never shared) |
 | yarn | yarn.lock | yarn.lock | node_modules (none with Plug'n'Play) |
 | Go | go.mod | go.sum | vendor |
-| pip | requirements.txt, setup.py | requirements.txt | venv |
+| pip | requirements.txt, setup.py | requirements.txt | venv (per worktree, never shared) |
+| uv | uv.lock | uv.lock | .venv (per worktree, never shared) |
 | cargo | Cargo.toml | Cargo.lock | target |
 | composer | composer.json | composer.lock | vendor |
 | bundler | Gemfile | Gemfile.lock | vendor/bundle |
@@ -467,7 +505,7 @@ Running dependency audit...
 
 Orphaned dependencies:
   def456/node_modules  (last used: 7 days ago)  ~120MB
-  jkl012/venv         (last used: 2 days ago)   ~45MB
+  jkl012/vendor        (last used: 2 days ago)   ~45MB
 
 Total reclaimable: 165MB
 
@@ -554,7 +592,7 @@ Example output:
 Dependencies Status:
   ✓ abc123/node_modules used by: main, feature-x
   ✓ 789ghi/vendor used by: main
-  ⚠ jkl012/venv orphaned (no branches use it) - run 'git hop env gc' to clean
+  ⚠ jkl012/vendor orphaned (no branches use it) - run 'git hop env gc' to clean
   ✗ feature-y: broken symlink node_modules -> (missing abc999)
   ⚠ feature-z: has local node_modules (720MB) instead of symlink
   warn: main: stale symlink node_modules -> old123/node_modules (lockfile changed to abc456); refreshed by the next install
