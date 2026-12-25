@@ -23,7 +23,7 @@ func TestWorktreeRemovalInside_LinkedWorktreePath(t *testing.T) {
 	link := filepath.Join(root, "link")
 	require.NoError(t, os.Symlink(filepath.Join(root, "wt"), link))
 
-	err = worktreeRemovalInside(afero.NewOsFs(), git.New(), link)
+	err = worktreeRemovalInside(afero.NewOsFs(), git.New(), root, link)
 
 	assert.ErrorContains(t, err, "another hub: "+hub)
 }

@@ -33,7 +33,7 @@ import (
 func removeWorktreeFiles(fs afero.Fs, g git.GitInterface, basePath, path string) error {
 	basePath, registered := worktreeRemovalBase(g, basePath, path)
 	if registered {
-		if err := worktreeRemovalInside(fs, g, path); err != nil {
+		if err := worktreeRemovalInside(fs, g, basePath, path); err != nil {
 			return err
 		}
 		if err := unlockForRemoval(fs, g, basePath, path); err != nil {
@@ -81,7 +81,7 @@ func checkWorktreeRemoval(fs afero.Fs, g git.GitInterface, basePath, path string
 		}
 		return unregisteredNotEmpty(path)
 	}
-	if err := worktreeRemovalInside(fs, g, path); err != nil {
+	if err := worktreeRemovalInside(fs, g, basePath, path); err != nil {
 		return err
 	}
 	if reason, locked := gitWorktreeLock(g, basePath, path); locked && !leftByAdd(reason, path) {

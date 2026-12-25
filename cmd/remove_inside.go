@@ -24,11 +24,18 @@ func hubRemovalInside(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath str
 	st, stErr := state.LoadState(fs)
 	gone := removedHubAt(fs, st, hub, hubPath)
 	ref := hop.RepoRefFor(hubPath, hub.Config.Repo)
+	own := hop.GitCommonDir(fs, hubPath)
+	trees := hop.WorktreeGitDirs(fs, own)
+	// A hub that is a repository's main working tree.
+	if _, err := fs.Stat(filepath.Join(hubPath, ".git")); err == nil {
+		trees[hubPath] = own
+	}
 
 	scan := hop.InsideScan{
 		Roots:   []string{hubPath},
 		Self:    []string{hubPath},
-		OwnRepo: hop.GitCommonDir(fs, hubPath),
+		OwnRepo: own,
+		Trees:   trees,
 		Skip:    []string{filepath.Join(hop.LegacyRepairDir(hubPath), "backups")},
 		Stores:  []string{filepath.Join(hubPath, "deps")},
 	}
@@ -71,14 +78,18 @@ func hubRemovalInside(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath str
 
 // worktreeRemovalInside refuses the removal of the worktree at path when
 // it holds another hub or worktree: git worktree remove deletes both, an
-// ignored one without a word.
-func worktreeRemovalInside(fs afero.Fs, g git.GitInterface, path string) error {
+// ignored one without a word. basePath is in the repository that removes it.
+func worktreeRemovalInside(fs afero.Fs, g git.GitInterface, basePath, path string) error {
 	// git removes the directory it registered, a link's target included.
 	root := path
 	if info, err := lstat(fs, path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		root = state.ResolvePath(path)
 	}
-	scan := hop.InsideScan{Roots: []string{root}, Self: []string{root}}
+	scan := hop.InsideScan{
+		Roots: []string{root},
+		Self:  []string{root},
+		Trees: hop.WorktreeGitDirs(fs, hop.GitCommonDir(fs, basePath)),
+	}
 	return insideError(fmt.Sprintf("the worktree at '%s'", path), scan.Find(fs, g))
 }
 
