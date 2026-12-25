@@ -197,8 +197,12 @@ func (w *insideWalk) dir(path, real string, tree *insideTree, shallow bool) {
 			}
 			// It holds repositories of its own: submodules', the
 			// worktrees' submodules'.
+			// Only as a real directory: of a link, only the link goes.
 			for _, held := range []string{"modules", "worktrees"} {
-				w.dir(filepath.Join(child, held), filepath.Join(real, e.name, held), nil, false)
+				at := filepath.Join(child, held)
+				if info, err := lstatIn(w.fs, at); err == nil && info.IsDir() {
+					w.dir(at, filepath.Join(real, e.name, held), nil, false)
+				}
 			}
 		case bare && e.name == "objects":
 		case shallow:
@@ -292,7 +296,17 @@ func (w *insideWalk) repository(path, gitDir string) {
 	case err != nil:
 		w.unreadable(admin, err)
 	default:
-		if slices.ContainsFunc(entries, func(e insideEntry) bool { return e.mode.IsDir() }) {
+		// Behind a link, only what git records a worktree in is one: the
+		// link may lead to anything.
+		info, lerr := lstatIn(w.fs, admin)
+		linked := lerr == nil && info.Mode()&os.ModeSymlink != 0
+		if slices.ContainsFunc(entries, func(e insideEntry) bool {
+			if !e.mode.IsDir() || !linked {
+				return e.mode.IsDir()
+			}
+			_, err := w.fs.Stat(filepath.Join(admin, e.name, "gitdir"))
+			return err == nil
+		}) {
 			w.add(Inside{Path: path, Kind: InsideRepository})
 		}
 	}
