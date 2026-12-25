@@ -217,7 +217,10 @@ func TestRemoveWorktree_RefusesBeforeGitflowFinish(t *testing.T) {
 	WriteFile(t, filepath.Join(e.HubPath, "info", "exclude"), "ignored/\n")
 	e.RunCommand(t, wt, "git", "worktree", "add", filepath.Join(wt, "ignored", "inner"), "-b", "inner")
 
-	e.gitHopFails(t, "remove", "feature/x", "--no-prompt")
+	_, stderr := e.gitHopFails(t, "remove", "feature/x", "--no-prompt")
+
+	assert.Contains(t, stderr, "so nothing is deleted")
+	assert.Contains(t, stderr, "a worktree of ")
 
 	for _, call := range e.flowCalls(t) {
 		assert.NotContains(t, call, "finish")

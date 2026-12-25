@@ -25,5 +25,5 @@ func TestWorktreeRemovalInside_LinkedWorktreePath(t *testing.T) {
 
 	err = worktreeRemovalInside(afero.NewOsFs(), git.New(), root, link)
 
-	assert.ErrorContains(t, err, "another hub: "+hub)
+	assert.ErrorContains(t, err, "a hop.json that reads as a hub's: "+hub)
 }
