@@ -761,6 +761,10 @@ fails with exit status 1 and leaves the files, the `hop.json` entry and
 the branch as they were. An unregistered directory that is empty, or
 already gone, is removed as before.
 
+`git worktree remove` deletes everything in the directory, ignored files
+included. So a worktree that holds something listed under
+[What is never deleted along](#what-is-never-deleted-along) stays too.
+
 ### Removing a hub
 
 `git hop remove <hub-path>` deletes the hub's worktrees, the hub
@@ -850,6 +854,37 @@ why, and how many of the hub's `hop.json` records a kept one would lose.
 Removing a hub does not stop its worktrees' environments either: run
 `git hop env stop` in each worktree with a running environment first
 (see [What Gets Removed](#what-gets-removed)).
+
+### What is never deleted along
+
+`remove` looks through every directory it is about to delete and, when it
+holds any of these, deletes nothing, names each one and exits with status
+1 (`--dry-run` too). `--force`, `--no-verify`, `--no-prompt` and
+`--delete-volumes` do not override it.
+
+- **Another hub**: a folder with a `hop.json` and a repository beside it,
+  a `hop.json` that reads as a hub's, or a folder `state.json` or the
+  hopspace records as a hub.
+- **A bare repository with worktrees**, git-hop's or not.
+- **A worktree git has registered**: for a hub, one of a repository that
+  stays; for a branch worktree, any.
+- **A folder or file that cannot be read**, since what it holds is
+  unknown. Volume data a hub removal keeps need not be readable.
+
+The directories looked through are the hub, the worktrees its `hop.json`
+records elsewhere and a `--global` hopspace removed with it; or, removing
+a branch (with `--merged` and `git hop merge` too), its worktree.
+Symlinks are not followed: only the link goes.
+
+These go with the directory as before: submodules, a plain clone outside
+any worktree, the repair backups in the hub's `.hop/backups/`, and a
+`hop.json` git tracks in a worktree with no repository beside it (a file
+of the project).
+
+To remove the directory, first remove each thing named (`git hop remove
+<hub>`, `git worktree remove <worktree>`) or move it out (`git worktree
+move` for a worktree). A hub moved by hand needs `git worktree repair
+<worktree>...` run in it, and the new worktree paths in its `hop.json`.
 
 ### Volume data
 

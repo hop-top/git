@@ -146,6 +146,8 @@ exits 0 without prompting.
 /usr/bin/git hop remove --merged --base next                      # judge every candidate against next, not its own base
 
 # Remove a whole hub: volume data kept (moved to $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/, hint says where)
+# Refused (exit 1, nothing deleted, no flag overrides) while another hub, a worktree of another repository,
+# or an unreadable folder lies inside; same for a branch worktree holding a hub or another worktree
 /usr/bin/git hop remove <hub-path> --no-prompt
 /usr/bin/git hop remove <hub-path> --no-prompt --delete-volumes   # also delete volume data (hub only; else exit 129)
 
