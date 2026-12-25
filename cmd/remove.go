@@ -76,6 +76,11 @@ first, but its worktree must be clean whatever the flags.
 --no-prompt only skips the confirmation prompt; it never satisfies the
 gate. --no-verify does not skip pre-/post-worktree-remove hooks.
 
+Nothing is removed while something else would be deleted with it: another
+hub, a bare repository with worktrees, a worktree git has registered, or
+a folder that cannot be read. remove names each one; no flag overrides it.
+This applies to a hub's directory and to a branch's worktree.
+
 The worktree's local branch goes with it: the branch the worktree has
 checked out, which is not always the name hop.json lists it under. The
 gate above has vouched for it, so it is deleted outright (git branch -D),
@@ -250,6 +255,11 @@ $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/, and a hint says where.
 				// Load hub to get branch count
 				hub, err := hop.LoadHub(fs, targetPath)
 				if err == nil {
+					// Ahead of the question, not only of the deletion.
+					if err := hubRemovalInside(fs, g, hub, targetPath, deleteVolumes); err != nil {
+						output.Fatal("%v", err)
+					}
+
 					branchCount := len(hub.Config.Branches)
 
 					confirmed, err := output.ConfirmDeletionAnswer(targetPath, []output.CardField{
