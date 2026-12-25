@@ -53,5 +53,5 @@ func TestInsideScan_Find(t *testing.T) {
 	require.Len(t, found, 2, "%v", found)
 	assert.Equal(t, at("hub/damaged/hop.json"), found[0].Path)
 	assert.Equal(t, hop.InsideUnreadable, found[0].Kind)
-	assert.Equal(t, hop.Inside{Path: at("hub/deps/hub"), Kind: hop.InsideHub}, found[1])
+	assert.Equal(t, hop.Inside{Path: at("hub/deps/hub"), Kind: hop.InsideHubConfig}, found[1])
 }

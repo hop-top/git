@@ -90,10 +90,18 @@ func worktreeRemovalInside(fs afero.Fs, g git.GitInterface, basePath, path strin
 	if info, err := lstat(fs, path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		root = state.ResolvePath(path)
 	}
+	trees := hop.WorktreeGitDirs(fs, hop.GitCommonDir(fs, basePath))
+	roots := []string{root}
+	// Its git directory goes too, the repositories of its submodules in it.
+	for tree, gitDir := range trees {
+		if hop.SameFile(fs, tree, root) {
+			roots = append(roots, gitDir)
+		}
+	}
 	scan := hop.InsideScan{
-		Roots: []string{root},
+		Roots: roots,
 		Self:  []string{root},
-		Trees: hop.WorktreeGitDirs(fs, hop.GitCommonDir(fs, basePath)),
+		Trees: trees,
 
 		Recorded: recordedHubs(fs, st, hopspace),
 	}
@@ -125,6 +133,11 @@ const (
 	insideHubHint = "hint: remove a hub ('git hop remove <hub>') or move it out; a moved one needs\n" +
 		"'git worktree repair <worktree>...' run in it, and its new worktree paths in\n" +
 		"its hop.json and, for a --global hub, the hopspace's"
+	insideHubConfigHint = "hint: a hop.json that reads as a hub's may be no more than a project's file: move\n" +
+		"its folder out of the directory, or delete the file or what holds it\n" +
+		"('git submodule deinit <submodule>' for a submodule)"
+	insideLostHint = "hint: repair it ('git worktree repair <worktree>', run in its repository), or, when\n" +
+		"that repository is gone for good, delete that .git file"
 	insideRecordedHint   = "hint: move what is left of a recorded hub out of the directory, or delete it"
 	insideRepositoryHint = "hint: remove the worktrees of a repository ('git -C <repository> worktree remove\n" +
 		"<worktree>', or 'worktree prune' for deleted ones), or move it out and run\n" +
@@ -147,6 +160,10 @@ func insideError(what string, found []hop.Inside) error {
 		switch in.Kind {
 		case hop.InsideHub:
 			line, hint = "another hub: "+in.Path, insideHubHint
+		case hop.InsideHubConfig:
+			line, hint = "a hop.json that reads as a hub's: "+in.Path, insideHubConfigHint
+		case hop.InsideLostWorktree:
+			line, hint = fmt.Sprintf("a worktree whose git directory is missing (%s): %s", in.Repo, in.Path), insideLostHint
 		case hop.InsideRecordedHub:
 			line, hint = "a hub state.json or the hopspace records, with remains of one there: "+in.Path, insideRecordedHint
 		case hop.InsideRepository:

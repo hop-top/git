@@ -337,7 +337,11 @@ func TestRemoveHub_AsksNoOtherRepositoryWhatIsTracked(t *testing.T) {
 	a := cloneHub(t, env, "a")
 	env.RunCommand(t, a, "git", "clone", env.BareRepoPath, filepath.Join(a, "plain"))
 
-	assertHubStays(t, env, a, "another hub: "+filepath.Join(a, "plain", "testdata")+"\n")
+	out := assertRefused(t, env, env.RootDir, []string{"remove", a, "--no-prompt"},
+		"a hop.json that reads as a hub's: "+filepath.Join(a, "plain", "testdata")+"\n")
+	// It may be no more than a file: removing it as a hub is not advised.
+	assert.NotContains(t, out, "git hop remove")
+	assertHubStays(t, env, a, filepath.Join(a, "plain", "testdata"))
 }
 
 // git worktree remove deletes an ignored hub or worktree without a word, so

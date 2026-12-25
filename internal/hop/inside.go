@@ -24,6 +24,9 @@ const (
 	// InsideHub is another hub: a folder with a hop.json that makes it
 	// one, or one a record names.
 	InsideHub InsideKind = iota
+	// InsideHubConfig is a folder with a hop.json that reads as a hub's
+	// and nothing else to say it is one: it may be a project's file.
+	InsideHubConfig
 	// InsideRecordedHub is a path a record names as a hub, holding what
 	// is left of one.
 	InsideRecordedHub
@@ -31,6 +34,9 @@ const (
 	InsideRepository
 	// InsideWorktree is a worktree git has registered.
 	InsideWorktree
+	// InsideLostWorktree is a worktree whose git directory is not where
+	// its .git file says: git worktree repair may bring it back.
+	InsideLostWorktree
 	// InsideUnreadable could not be read: what it holds is unknown.
 	InsideUnreadable
 )
@@ -40,7 +46,8 @@ const (
 type Inside struct {
 	Path string
 	Kind InsideKind
-	// Repo is the repository of an InsideWorktree.
+	// Repo is the repository of an InsideWorktree, the missing git dir of
+	// an InsideLostWorktree.
 	Repo string
 	// Err is why an InsideUnreadable could not be read.
 	Err error
@@ -188,6 +195,11 @@ func (w *insideWalk) dir(path, real string, tree *insideTree, shallow bool) {
 			if !self {
 				w.repository(path, child)
 			}
+			// It holds repositories of its own: submodules', the
+			// worktrees' submodules'.
+			for _, held := range []string{"modules", "worktrees"} {
+				w.dir(filepath.Join(child, held), filepath.Join(real, e.name, held), nil, false)
+			}
 		case bare && e.name == "objects":
 		case shallow:
 		default:
@@ -235,6 +247,15 @@ func (w *insideWalk) judge(path, real string, names map[string]os.FileMode, bare
 	}
 }
 
+// hubKind is what a hub-shaped hop.json at path, with no bare repository
+// beside it, makes of path: a hub when the records say so.
+func (w *insideWalk) hubKind(path string) InsideKind {
+	if slices.ContainsFunc(w.scan.Recorded, func(p string) bool { return p != "" && SameFile(w.fs, p, path) }) {
+		return InsideHub
+	}
+	return InsideHubConfig
+}
+
 // judgeHopJSON reports path when its hop.json is a hub's, or cannot be
 // told apart from one.
 func (w *insideWalk) judgeHopJSON(path string) {
@@ -254,7 +275,7 @@ func (w *insideWalk) judgeHopJSON(path string) {
 	cfg, _ := probe.(map[string]any)
 	_, hasRepo := cfg["repo"].(map[string]any)
 	if _, hasBranches := cfg["branches"]; hasRepo && hasBranches {
-		w.add(Inside{Path: path, Kind: InsideHub})
+		w.add(Inside{Path: path, Kind: w.hubKind(path)})
 	}
 }
 
@@ -279,11 +300,17 @@ func (w *insideWalk) repository(path, gitDir string) {
 
 // linked reports path, whose .git is a file, when it is a worktree git
 // has registered of a repository that is not removed here, wherever it was
-// registered. A submodule is not, nor a copy of a worktree that is still
-// there.
+// registered, or whose git dir is gone from where a worktree's is kept. A
+// submodule is not, nor a copy of a worktree that is still there.
 func (w *insideWalk) linked(path string) {
 	admin, ok := w.gitDirOf(filepath.Join(path, ".git"))
 	if !ok {
+		return
+	}
+	if _, err := w.fs.Stat(admin); errors.Is(err, os.ErrNotExist) {
+		if filepath.Base(filepath.Dir(admin)) == "worktrees" {
+			w.add(Inside{Path: path, Kind: InsideLostWorktree, Repo: admin})
+		}
 		return
 	}
 	common, ok := w.pointer(filepath.Join(admin, "commondir"), admin, "")
@@ -294,12 +321,11 @@ func (w *insideWalk) linked(path string) {
 	if !ok {
 		return
 	}
-	// git names another directory: this is a copy while that one is
-	// there, and the worktree itself, moved by hand, once it is not.
-	if !SameFile(w.fs, back, filepath.Join(path, ".git")) {
-		if _, err := w.fs.Stat(back); err == nil {
-			return
-		}
+	// git names another directory: this is a copy while that one is still
+	// this worktree, and the worktree itself, moved by hand, once it is
+	// not, whatever has turned up there since.
+	if !SameFile(w.fs, back, filepath.Join(path, ".git")) && w.names(back, admin) {
+		return
 	}
 	if w.scan.OwnRepo != "" && SameFile(w.fs, common, w.scan.OwnRepo) {
 		return
@@ -311,6 +337,26 @@ func (w *insideWalk) linked(path string) {
 		}
 	}
 	w.add(Inside{Path: path, Kind: InsideWorktree, Repo: common})
+}
+
+// names reports whether dotGit is a .git file naming the git dir admin.
+// Any doubt is no.
+func (w *insideWalk) names(dotGit, admin string) bool {
+	if info, err := w.fs.Stat(dotGit); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	data, err := afero.ReadFile(w.fs, dotGit)
+	if err != nil {
+		return false
+	}
+	dir, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), "gitdir: ")
+	if !ok || dir == "" {
+		return false
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(filepath.Dir(dotGit), dir)
+	}
+	return SameFile(w.fs, dir, admin)
 }
 
 // gitDirOf is the directory the .git file dotGit names.
