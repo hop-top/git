@@ -146,7 +146,7 @@ func TestRemoveHub_RefusesNestedRepositoryWithWorktrees(t *testing.T) {
 			env.RunCommand(t, env.RootDir, "git", "clone", "--bare", env.BareRepoPath, repo)
 			env.RunCommand(t, repo, "git", "worktree", "add", filepath.Join(env.RootDir, "elsewhere"), "-b", "other")
 
-			assertHubStays(t, env, a, "a bare repository with worktrees: "+filepath.Join(a, "store"))
+			assertHubStays(t, env, a, "a repository with worktrees: "+filepath.Join(a, "store"))
 		})
 	}
 }
@@ -162,7 +162,8 @@ func TestRemoveHub_RefusesRecordedHub(t *testing.T) {
 	}
 
 	for _, args := range [][]string{{"--no-prompt"}, {"--dry-run"}} {
-		assertRefused(t, env, env.RootDir, append([]string{"remove", a}, args...), "another hub: "+nested+"\n")
+		assertRefused(t, env, env.RootDir, append([]string{"remove", a}, args...),
+			"a hub state.json or the hopspace records, with remains of one there: "+nested+"\n")
 	}
 	assert.DirExists(t, filepath.Join(nested, "objects"))
 }

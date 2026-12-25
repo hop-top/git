@@ -57,6 +57,17 @@ func removeWorktreeFiles(fs afero.Fs, g git.GitInterface, basePath, path string)
 	}
 }
 
+// registeredRemovalInside is worktreeRemovalInside for a worktree git has
+// registered at path, asked before anything is run for its removal: hooks,
+// git flow finish, a merge. removeWorktreeFiles asks again, after them.
+func registeredRemovalInside(fs afero.Fs, g git.GitInterface, basePath, path string) error {
+	basePath, registered := worktreeRemovalBase(g, basePath, path)
+	if !registered {
+		return nil
+	}
+	return worktreeRemovalInside(fs, g, basePath, path)
+}
+
 // checkWorktreeRemoval is removeWorktreeFiles' preview: it changes
 // nothing and returns the error removeWorktreeFiles would return for
 // path, as far as that is known before git runs:

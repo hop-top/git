@@ -77,7 +77,7 @@ first, but its worktree must be clean whatever the flags.
 gate. --no-verify does not skip pre-/post-worktree-remove hooks.
 
 Nothing is removed while something else would be deleted with it: another
-hub, a bare repository with worktrees, a worktree git has registered, or
+hub, a repository with linked worktrees, a worktree git has registered, or
 a folder that cannot be read. remove names each one; no flag overrides it.
 This applies to a hub's directory and to a branch's worktree.
 
@@ -216,6 +216,10 @@ $GIT_HOP_DATA_HOME/orphaned-volumes/<org>/<repo>/, and a hint says where.
 				if !noPrompt && gateRequired {
 					branchConfig := hub.Config.Branches[target]
 					worktreePath := config.ResolveWorktreePath(branchConfig.Path, hubPath)
+					basePath := removalBasePath(fs, g, hub, hubPath, target)
+					if err := registeredRemovalInside(fs, g, basePath, worktreePath); err != nil {
+						output.Fatal("%s", err.Error())
+					}
 
 					confirmed, err := output.ConfirmDeletionAnswer(target, []output.CardField{
 						{Key: "Type", Value: "Branch worktree"},
@@ -474,6 +478,11 @@ func removeBranchWorktreeOpts(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hub
 	// the branch it merged into, which is not the one to delete.
 	absBasePath := removalBasePath(fs, g, hub, hubPath, branch)
 	localBranch := resolveWorktreeBranch(g, absBasePath, worktreePath, branch)
+
+	// Ahead of the detector and the hooks: a refused removal runs nothing.
+	if err := registeredRemovalInside(fs, g, absBasePath, worktreePath); err != nil {
+		return rec, err
+	}
 
 	// Create detector manager and register detectors
 	detectorMgr := newBranchDetectors(fs, g, hubPath)
