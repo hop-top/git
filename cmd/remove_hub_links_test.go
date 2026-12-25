@@ -120,32 +120,6 @@ func TestRemoveHub_TwoLinksToOneDirectory(t *testing.T) {
 	assert.ElementsMatch(t, []string{w.path("la/app"), w.path("cur/app")}, w.recordHubs(), out)
 }
 
-// A hub nested in the removed one goes with it: the run and the preview
-// give what was settled while it was there.
-func TestRemoveHub_NestedHub(t *testing.T) {
-	w := newDiskWorld(t)
-	w.hubs("a", "a/nested")
-	w.inState("a", "a/nested")
-	w.records("a", "a/nested")
-
-	rec, out := w.removeAsPreviewed("a")
-
-	assert.False(t, rec.Removed, out)
-	assert.Equal(t, "still used by "+w.path("a/nested"), rec.Reason)
-}
-
-// The hint names nothing to be run in a hub that goes with the removed one.
-func TestRemoveHub_NestedHubHint(t *testing.T) {
-	w := newDiskWorld(t)
-	w.hubs("a", "a/nested")
-	w.inState("a", "a/nested", "gone")
-	w.records("a", "a/nested", "gone")
-
-	_, out := w.removeAsPreviewed("a")
-
-	assert.Contains(t, out, "'git hop prune --all' forgets it")
-}
-
 // A ports.json entry naming the hub and no worktree is the hub's own.
 func TestRemoveHub_EntryNamingNoWorktree(t *testing.T) {
 	w := newDiskWorld(t)

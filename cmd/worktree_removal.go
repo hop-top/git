@@ -21,6 +21,7 @@ import (
 //   - a path git has registered goes through `git worktree remove
 //     --force`; when git refuses (a locked worktree, a permission
 //     error) the files stay and the error says so;
+//   - one that holds another hub or worktree stays too;
 //   - a worktree another repository registered (its .git names that
 //     repository) is removed through that repository the same way;
 //   - a path no git has registered is removed only when it is gone
@@ -32,6 +33,9 @@ import (
 func removeWorktreeFiles(fs afero.Fs, g git.GitInterface, basePath, path string) error {
 	basePath, registered := worktreeRemovalBase(g, basePath, path)
 	if registered {
+		if err := worktreeRemovalInside(fs, g, path); err != nil {
+			return err
+		}
 		if err := unlockForRemoval(fs, g, basePath, path); err != nil {
 			return gitRefusedRemoval(path, err)
 		}
@@ -76,6 +80,9 @@ func checkWorktreeRemoval(fs afero.Fs, g git.GitInterface, basePath, path string
 			return nil
 		}
 		return unregisteredNotEmpty(path)
+	}
+	if err := worktreeRemovalInside(fs, g, path); err != nil {
+		return err
 	}
 	if reason, locked := gitWorktreeLock(g, basePath, path); locked && !leftByAdd(reason, path) {
 		cause := "it is locked"

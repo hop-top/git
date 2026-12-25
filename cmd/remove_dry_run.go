@@ -152,6 +152,9 @@ func previewRemoveHub(fs afero.Fs, hubPath string, noPrompt, deleteVolumes bool)
 	if err != nil {
 		output.Fatal("Failed to load hub: %v", err)
 	}
+	if err := hubRemovalInside(fs, git.New(), hub, hubPath, deleteVolumes); err != nil {
+		refuseDryRun("remove hub "+hubPath, err)
+	}
 	if !noPrompt {
 		output.Info("[dry-run] Would ask for confirmation before removing hub %s (--no-prompt skips it)", hubPath)
 	}

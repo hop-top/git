@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/afero"
 
 	"hop.top/git/internal/config"
+	"hop.top/git/internal/git"
 	"hop.top/git/internal/hop"
 	"hop.top/git/internal/output"
 	"hop.top/git/internal/repoid"
@@ -38,6 +39,11 @@ func removeHub(fs afero.Fs, hubPath string, deleteVolumes bool) []removeRecord {
 	hub, err := hop.LoadHub(fs, hubPath)
 	if err != nil {
 		output.Fatal("Failed to load hub: %v", err)
+	}
+
+	// Before anything is changed: nothing overrides this.
+	if err := hubRemovalInside(fs, git.New(), hub, hubPath, deleteVolumes); err != nil {
+		output.Fatal("%v", err)
 	}
 
 	repoID := repoid.For(hubPath, hub.Config.Repo)
