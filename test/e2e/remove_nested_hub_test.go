@@ -53,6 +53,15 @@ func assertWork(t *testing.T, env *TestEnv, hub string) {
 	assert.Contains(t, env.RunCommand(t, wt, "git", "log", "-1", "--format=%s"), "UNPUSHED")
 }
 
+// plainRepo makes a repository with no hop.json of its own.
+func plainRepo(t *testing.T, env *TestEnv) string {
+	t.Helper()
+	repo := filepath.Join(env.RootDir, "lib")
+	env.RunCommand(t, env.RootDir, "git", "init", repo)
+	env.RunCommand(t, repo, "git", "commit", "--allow-empty", "-m", "lib")
+	return repo
+}
+
 // assertRefused runs git-hop args, which must fail, naming each of named,
 // and returns what it printed.
 func assertRefused(t *testing.T, env *TestEnv, dir string, args []string, named ...string) string {
@@ -259,8 +268,8 @@ func TestRemoveHub_WhatDoesNotBlock(t *testing.T) {
 	require.FileExists(t, filepath.Join(main, "testdata", "hop.json"))
 	require.NoError(t, os.MkdirAll(filepath.Join(main, "ignored"), 0o755))
 	WriteFile(t, filepath.Join(main, "ignored", "hop.json"), `{"name":"some other tool's"}`)
-	env.RunCommand(t, main, "git", "-c", "protocol.file.allow=always", "submodule", "add", env.BareRepoPath, "sub")
-	env.RunCommand(t, a, "git", "clone", env.BareRepoPath, filepath.Join(a, "plain"))
+	env.RunCommand(t, main, "git", "-c", "protocol.file.allow=always", "submodule", "add", plainRepo(t, env), "sub")
+	env.RunCommand(t, a, "git", "clone", filepath.Join(env.RootDir, "lib"), filepath.Join(a, "plain"))
 	require.NoError(t, os.MkdirAll(filepath.Join(a, "copy"), 0o755))
 	outside := cloneHub(t, env, "outside")
 	work(t, env, outside)
@@ -317,6 +326,17 @@ func TestRemoveHub_AfterMovingTheNestedHubOut(t *testing.T) {
 	out := env.RunGitHop(t, moved, "status")
 	assert.Contains(t, out, filepath.Join(moved, "hops", "main"))
 	assert.NotContains(t, out, "Missing")
+}
+
+// Only the hub's own working trees are asked what git tracks. A hub-shaped
+// hop.json anywhere else blocks, though a repository there tracks it.
+func TestRemoveHub_AsksNoOtherRepositoryWhatIsTracked(t *testing.T) {
+	t.Parallel()
+	env := setupNestedEnv(t)
+	a := cloneHub(t, env, "a")
+	env.RunCommand(t, a, "git", "clone", env.BareRepoPath, filepath.Join(a, "plain"))
+
+	assertHubStays(t, env, a, "another hub: "+filepath.Join(a, "plain", "testdata")+"\n")
 }
 
 // git worktree remove deletes an ignored hub or worktree without a word, so
@@ -378,7 +398,7 @@ func TestRemoveWorktree_WhatDoesNotBlock(t *testing.T) {
 	hub := cloneHub(t, env, "hub")
 	env.RunGitHop(t, hub, "add", "feature")
 	wt := filepath.Join(hub, "hops", "feature")
-	env.RunCommand(t, wt, "git", "-c", "protocol.file.allow=always", "submodule", "add", env.BareRepoPath, "sub")
+	env.RunCommand(t, wt, "git", "-c", "protocol.file.allow=always", "submodule", "add", plainRepo(t, env), "sub")
 
 	env.RunGitHop(t, hub, "remove", "feature", "--no-prompt", "--force", "--no-verify")
 

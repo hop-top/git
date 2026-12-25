@@ -65,6 +65,10 @@ type InsideScan struct {
 	Kept []string
 	// Recorded are the hub paths state and hopspace records name.
 	Recorded []string
+	// Trees maps each working tree of the repository being removed from
+	// to its git dir (see WorktreeGitDirs). Only these are asked what
+	// git tracks: the config of any other could run a command.
+	Trees map[string]string
 }
 
 // Find looks through the roots for what must not be deleted with them,
@@ -72,7 +76,12 @@ type InsideScan struct {
 // directories and the contents of the dependency stores are skipped.
 func (s InsideScan) Find(fs afero.Fs, g git.GitInterface) []Inside {
 	w := &insideWalk{fs: fs, g: g, scan: s, found: map[string]Inside{},
-		self: resolvedSet(s.Self), skip: resolvedSet(s.Skip), stores: resolvedSet(s.Stores)}
+		self: resolvedSet(s.Self), skip: resolvedSet(s.Skip), stores: resolvedSet(s.Stores),
+		trees: map[string]*insideTree{}}
+	for root, gitDir := range s.Trees {
+		at := state.ResolvePath(root)
+		w.trees[at] = &insideTree{root: at, gitDir: gitDir}
+	}
 	for _, root := range s.Roots {
 		info, err := lstatIn(fs, root)
 		switch {
@@ -80,7 +89,7 @@ func (s InsideScan) Find(fs afero.Fs, g git.GitInterface) []Inside {
 		case err != nil:
 			w.unreadable(root, err)
 		case info.IsDir():
-			w.dir(root, state.ResolvePath(root), false, false)
+			w.dir(root, state.ResolvePath(root), nil, false)
 		}
 	}
 	for _, path := range s.Recorded {
@@ -102,7 +111,12 @@ type insideWalk struct {
 	// The scan's Self, Skip and Stores, resolved once: resolving costs a
 	// stat per path element, too much to repeat in every directory.
 	self, skip, stores map[string]bool
+	// The scan's Trees by resolved root.
+	trees map[string]*insideTree
 }
+
+// insideTree is a working tree git may be asked about.
+type insideTree struct{ root, gitDir string }
 
 func resolvedSet(paths []string) map[string]bool {
 	set := make(map[string]bool, len(paths))
@@ -131,9 +145,9 @@ func (w *insideWalk) unreadable(path string, err error) {
 }
 
 // dir looks at the directory path (real, resolved) and what is below it.
-// inTree reports whether it is in a working tree, so git can track what is
-// there; shallow, that nothing below is looked at.
-func (w *insideWalk) dir(path, real string, inTree, shallow bool) {
+// tree is the working tree it is in, nil when in none; shallow, that
+// nothing below is looked at.
+func (w *insideWalk) dir(path, real string, tree *insideTree, shallow bool) {
 	entries, err := readDirIn(w.fs, path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -147,12 +161,14 @@ func (w *insideWalk) dir(path, real string, inTree, shallow bool) {
 	}
 
 	dotGit, hasDotGit := names[".git"]
-	inTree = inTree || hasDotGit
+	if own, ok := w.trees[real]; ok {
+		tree = own
+	}
 	bare := isGitDirListing(names)
 	self := w.self[real]
 
 	if !self {
-		w.judge(path, names, bare, inTree)
+		w.judge(path, real, names, bare, tree)
 	}
 	if hasDotGit && dotGit.IsRegular() && !self {
 		w.linked(path)
@@ -173,7 +189,7 @@ func (w *insideWalk) dir(path, real string, inTree, shallow bool) {
 		default:
 			// Links are not followed, so this is resolved too.
 			if at := filepath.Join(real, e.name); !w.skip[at] {
-				w.dir(child, at, inTree, store)
+				w.dir(child, at, tree, store)
 			}
 		}
 	}
@@ -181,7 +197,7 @@ func (w *insideWalk) dir(path, real string, inTree, shallow bool) {
 
 // judge reports path when it is another hub, or a bare repository with
 // worktrees.
-func (w *insideWalk) judge(path string, names map[string]os.FileMode, bare, inTree bool) {
+func (w *insideWalk) judge(path, real string, names map[string]os.FileMode, bare bool, tree *insideTree) {
 	dotGit, hasDotGit := names[".git"]
 	repository := bare || hasDotGit && dotGit.IsDir()
 
@@ -189,13 +205,13 @@ func (w *insideWalk) judge(path string, names map[string]os.FileMode, bare, inTr
 		switch {
 		case repository:
 			w.add(Inside{Path: path, Kind: InsideHub})
-		case inTree && w.tracked(path, "hop.json"):
+		case w.tracked(tree, filepath.Join(real, "hop.json")):
 			// A file of the project.
 		default:
 			w.judgeHopJSON(path)
 		}
 	}
-	if bare && filepath.Base(path) != ".git" && !(inTree && w.tracked(path, "HEAD")) {
+	if bare && filepath.Base(path) != ".git" && !w.tracked(tree, filepath.Join(real, "HEAD")) {
 		w.repository(path, path)
 	}
 }
@@ -310,9 +326,22 @@ func (w *insideWalk) pointer(file, base, prefix string) (string, bool) {
 	return line, true
 }
 
-// tracked reports whether git tracks name in path. Any doubt is no.
-func (w *insideWalk) tracked(path, name string) bool {
-	_, err := w.g.RunInDir(path, "git", "ls-files", "--error-unmatch", "--", name)
+// tracked reports whether tree tracks file. git is never run in what is
+// looked through, nor left to find a repository there: it is given the
+// tree's git dir and working tree. Any doubt is no.
+func (w *insideWalk) tracked(tree *insideTree, file string) bool {
+	if tree == nil {
+		return false
+	}
+	rel, err := filepath.Rel(tree.root, file)
+	if err != nil {
+		return false
+	}
+	// From "/", outside the tree, the path is read from the tree's top.
+	_, err = w.g.RunInDir(string(filepath.Separator), "git",
+		"--git-dir="+tree.gitDir, "--work-tree="+tree.root,
+		"--literal-pathspecs", "-c", "core.fsmonitor=false",
+		"ls-files", "--error-unmatch", "--", filepath.ToSlash(rel))
 	return err == nil
 }
 
@@ -373,6 +402,34 @@ func GitCommonDir(fs afero.Fs, hubPath string) string {
 		return dir
 	}
 	return hubPath
+}
+
+// WorktreeGitDirs maps each working tree of the repository whose git
+// common dir is common to its git dir, read from the repository's own
+// records, not from anything in a working tree.
+func WorktreeGitDirs(fs afero.Fs, common string) map[string]string {
+	trees := map[string]string{}
+	admin := filepath.Join(common, "worktrees")
+	entries, err := readDirIn(fs, admin)
+	if err != nil {
+		return trees
+	}
+	for _, e := range entries {
+		dir := filepath.Join(admin, e.name)
+		data, err := afero.ReadFile(fs, filepath.Join(dir, "gitdir"))
+		if err != nil {
+			continue
+		}
+		dotGit := strings.TrimRight(string(data), "\r\n")
+		if dotGit == "" {
+			continue
+		}
+		if !filepath.IsAbs(dotGit) {
+			dotGit = filepath.Join(dir, dotGit)
+		}
+		trees[filepath.Dir(dotGit)] = dir
+	}
+	return trees
 }
 
 // insideEntry is a directory entry and its type, symlinks as such.
