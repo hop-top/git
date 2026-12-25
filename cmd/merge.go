@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -117,8 +118,20 @@ merge exits 1, leaving the worktree, its hop.json entry and its branch.`,
 			output.Fatal("Source worktree '%s' has uncommitted changes. Commit or stash them first.", sourceBranch)
 		}
 
+		dryRun, _ := cmd.Flags().GetBool("dry-run")
+
+		// Before the merge: a source worktree that cannot be removed for
+		// what it holds is refused with nothing merged.
+		if err := registeredRemovalInside(fs, g, intoPath, srcPath); err != nil {
+			what := fmt.Sprintf("merge '%s' into '%s'", sourceBranch, intoBranch)
+			if dryRun {
+				refuseDryRun(what, err)
+			}
+			output.Fatal("Cannot %s: %v", what, err)
+		}
+
 		// Everything below writes; the preview stops here.
-		if dryRun, _ := cmd.Flags().GetBool("dry-run"); dryRun {
+		if dryRun {
 			emitMergeResult(cmd, previewMerge(g, mergePlan{
 				fs:           fs,
 				hubPath:      hubPath,

@@ -24,7 +24,10 @@ const (
 	// InsideHub is another hub: a folder with a hop.json that makes it
 	// one, or one a record names.
 	InsideHub InsideKind = iota
-	// InsideRepository is a bare repository that has worktrees.
+	// InsideRecordedHub is a path a record names as a hub, holding what
+	// is left of one.
+	InsideRecordedHub
+	// InsideRepository is a repository that has worktrees.
 	InsideRepository
 	// InsideWorktree is a worktree git has registered.
 	InsideWorktree
@@ -161,7 +164,7 @@ func (w *insideWalk) dir(path, real string, tree *insideTree, shallow bool) {
 	}
 
 	dotGit, hasDotGit := names[".git"]
-	if own, ok := w.trees[real]; ok {
+	if own := w.treeAt(path, real, hasDotGit); own != nil {
 		tree = own
 	}
 	bare := isGitDirListing(names)
@@ -180,9 +183,10 @@ func (w *insideWalk) dir(path, real string, tree *insideTree, shallow bool) {
 		switch {
 		case !e.mode.IsDir():
 		case e.name == ".git":
-			// Only a bare repository kept as .git is one to report.
+			// The repository of a clone or a hub: only its worktrees
+			// matter here.
 			if !self {
-				w.bareDotGit(path, child)
+				w.repository(path, child)
 			}
 		case bare && e.name == "objects":
 		case shallow:
@@ -195,19 +199,34 @@ func (w *insideWalk) dir(path, real string, tree *insideTree, shallow bool) {
 	}
 }
 
+// treeAt is the working tree rooted at path, or nil. A path spelled in
+// another letter case is the same one, so what has a .git is compared as a
+// file too.
+func (w *insideWalk) treeAt(path, real string, hasDotGit bool) *insideTree {
+	if tree, ok := w.trees[real]; ok || !hasDotGit {
+		return tree
+	}
+	for root, tree := range w.trees {
+		if SameFile(w.fs, root, path) {
+			return &insideTree{root: real, gitDir: tree.gitDir}
+		}
+	}
+	return nil
+}
+
 // judge reports path when it is another hub, or a bare repository with
 // worktrees.
 func (w *insideWalk) judge(path, real string, names map[string]os.FileMode, bare bool, tree *insideTree) {
 	dotGit, hasDotGit := names[".git"]
-	repository := bare || hasDotGit && dotGit.IsDir()
 
 	if _, ok := names["hop.json"]; ok {
 		switch {
-		case repository:
+		case bare:
 			w.add(Inside{Path: path, Kind: InsideHub})
-		case w.tracked(tree, filepath.Join(real, "hop.json")):
+		case !(hasDotGit && dotGit.IsDir()) && w.tracked(tree, filepath.Join(real, "hop.json")):
 			// A file of the project.
 		default:
+			// A clone may have a hop.json of its own.
 			w.judgeHopJSON(path)
 		}
 	}
@@ -216,8 +235,8 @@ func (w *insideWalk) judge(path, real string, names map[string]os.FileMode, bare
 	}
 }
 
-// judgeHopJSON reports path when its hop.json, with no repository beside
-// it, is a hub's.
+// judgeHopJSON reports path when its hop.json is a hub's, or cannot be
+// told apart from one.
 func (w *insideWalk) judgeHopJSON(path string) {
 	file := filepath.Join(path, "hop.json")
 	data, err := afero.ReadFile(w.fs, file)
@@ -239,8 +258,12 @@ func (w *insideWalk) judgeHopJSON(path string) {
 	}
 }
 
-// repository reports path when the git dir gitDir has worktrees.
+// repository reports path when the git dir gitDir has worktrees, unless it
+// is the one whose worktrees go with the removal.
 func (w *insideWalk) repository(path, gitDir string) {
+	if w.scan.OwnRepo != "" && SameFile(w.fs, gitDir, w.scan.OwnRepo) {
+		return
+	}
 	admin := filepath.Join(gitDir, "worktrees")
 	entries, err := readDirIn(w.fs, admin)
 	switch {
@@ -254,27 +277,10 @@ func (w *insideWalk) repository(path, gitDir string) {
 	}
 }
 
-// bareDotGit reports path, whose .git is dotGit, when that is a bare
-// repository with worktrees.
-func (w *insideWalk) bareDotGit(path, dotGit string) {
-	data, err := afero.ReadFile(w.fs, filepath.Join(dotGit, "config"))
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			w.unreadable(filepath.Join(dotGit, "config"), err)
-		}
-		return
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.ReplaceAll(strings.TrimSpace(line), " ", "") == "bare=true" {
-			w.repository(path, dotGit)
-			return
-		}
-	}
-}
-
 // linked reports path, whose .git is a file, when it is a worktree git
-// has registered of a repository that is not removed here. A submodule,
-// and a copy of a worktree, are not.
+// has registered of a repository that is not removed here, wherever it was
+// registered. A submodule is not, nor a copy of a worktree that is still
+// there.
 func (w *insideWalk) linked(path string) {
 	admin, ok := w.gitDirOf(filepath.Join(path, ".git"))
 	if !ok {
@@ -285,16 +291,22 @@ func (w *insideWalk) linked(path string) {
 		return
 	}
 	back, ok := w.pointer(filepath.Join(admin, "gitdir"), admin, "")
-	if !ok || !state.SamePath(back, filepath.Join(path, ".git")) {
+	if !ok {
 		return
 	}
-	if w.scan.OwnRepo != "" && state.SamePath(common, w.scan.OwnRepo) {
+	// git names another directory: this is a copy while that one is
+	// there, and the worktree itself, moved by hand, once it is not.
+	if !SameFile(w.fs, back, filepath.Join(path, ".git")) {
+		if _, err := w.fs.Stat(back); err == nil {
+			return
+		}
+	}
+	if w.scan.OwnRepo != "" && SameFile(w.fs, common, w.scan.OwnRepo) {
 		return
 	}
 	// A repository in what is removed is judged where it is.
-	at := state.ResolvePath(common)
 	for _, root := range w.scan.Roots {
-		if within(at, state.ResolvePath(root)) {
+		if IsWithin(w.fs, common, root) {
 			return
 		}
 	}
@@ -345,27 +357,60 @@ func (w *insideWalk) tracked(tree *insideTree, file string) bool {
 	return err == nil
 }
 
-// recorded reports the hub a record puts at path, strictly inside a
-// root, while something is there.
+// recorded reports the hub a record puts at path, strictly inside a root,
+// while something of a hub is left there. The record alone says nothing of
+// what is there now: its hop.json, a damaged one too, is judged by the
+// walk, and a .git makes no hub of a clone.
 func (w *insideWalk) recorded(path string) {
 	if path == "" {
 		return
 	}
 	at := state.ResolvePath(path)
 	for _, self := range w.scan.Self {
-		if at == state.ResolvePath(self) {
+		if SameFile(w.fs, at, self) {
 			return
 		}
 	}
-	for _, root := range w.scan.Roots {
-		dir := state.ResolvePath(root)
-		if at == dir || !within(at, dir) {
-			continue
+	if !slices.ContainsFunc(w.scan.Roots, func(root string) bool { return IsWithin(w.fs, at, root) }) {
+		return
+	}
+	entries, err := readDirIn(w.fs, at)
+	if err != nil {
+		return // gone, or the walk has it as unreadable
+	}
+	dirs := map[string]bool{}
+	for _, e := range entries {
+		dirs[e.name] = e.mode.IsDir()
+	}
+	if dirs["hops"] || dirs["objects"] && dirs["refs"] {
+		w.add(Inside{Path: path, Kind: InsideRecordedHub})
+	}
+}
+
+// SameFile reports whether a and b name one file: by path once links are
+// resolved, or, both being there, by identity, which also holds for a path
+// typed in another letter case where the filesystem ignores it.
+func SameFile(fs afero.Fs, a, b string) bool {
+	if state.SamePath(a, b) {
+		return true
+	}
+	ai, aerr := fs.Stat(a)
+	bi, berr := fs.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+}
+
+// IsWithin reports whether path is dir or below it, as SameFile compares
+// them.
+func IsWithin(fs afero.Fs, path, dir string) bool {
+	for at := state.ResolvePath(path); ; {
+		if SameFile(fs, at, dir) {
+			return true
 		}
-		entries, err := readDirIn(w.fs, at)
-		if err == nil && len(entries) > 0 {
-			w.add(Inside{Path: path, Kind: InsideHub})
+		parent := filepath.Dir(at)
+		if parent == at {
+			return false
 		}
+		at = parent
 	}
 }
 

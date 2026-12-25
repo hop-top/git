@@ -40,8 +40,11 @@ func hubRemovalInside(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath str
 		Stores:  []string{filepath.Join(hubPath, "deps")},
 	}
 	for _, name := range slices.Sorted(maps.Keys(hub.Config.Branches)) {
+		// Where the removal deletes it: through a linked directory
+		// above it, not through a link it is itself.
 		path := config.ResolveWorktreePath(hub.Config.Branches[name].Path, hubPath)
-		if !isWithinPath(path, hubPath) {
+		at := filepath.Join(state.ResolvePath(filepath.Dir(path)), filepath.Base(path))
+		if !hop.IsWithin(fs, at, hubPath) {
 			scan.Roots = append(scan.Roots, path)
 		}
 	}
@@ -49,8 +52,13 @@ func hubRemovalInside(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath str
 	d := dataHomeHopspaceFor(fs, st, stErr, hub, gone)
 	scan.Self = append(scan.Self, d.path)
 	scan.Stores = append(scan.Stores, filepath.Join(d.path, "deps"))
-	if d.remove() {
+	switch {
+	case d.remove():
 		scan.Roots = append(scan.Roots, d.path)
+	case deleteVolumes && d.ofHub:
+		if dir := hubVolumesIn(fs, d.path, hubPath); dir != "" {
+			scan.Roots = append(scan.Roots, dir)
+		}
 	}
 
 	// Volume data that is kept is moved aside, not deleted.
@@ -61,17 +69,7 @@ func hubRemovalInside(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath str
 		}
 	}
 
-	if st != nil {
-		for _, e := range allHubEntries(st) {
-			scan.Recorded = append(scan.Recorded, e.hub.Path)
-		}
-	}
-	if hs, err := hop.LoadHopspace(fs, d.path); err == nil {
-		for _, rec := range hs.Config.Branches {
-			scan.Recorded = append(scan.Recorded, rec.Hub)
-		}
-	}
-	scan.Recorded = slices.DeleteFunc(scan.Recorded, gone.is)
+	scan.Recorded = slices.DeleteFunc(recordedHubs(fs, st, d.path), gone.is)
 
 	return insideError(fmt.Sprintf("hub '%s'", hubPath), scan.Find(fs, g))
 }
@@ -80,6 +78,13 @@ func hubRemovalInside(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath str
 // it holds another hub or worktree: git worktree remove deletes both, an
 // ignored one without a word. basePath is in the repository that removes it.
 func worktreeRemovalInside(fs afero.Fs, g git.GitInterface, basePath, path string) error {
+	st, _ := state.LoadState(fs)
+	hopspace := ""
+	if hubPath, err := hop.FindHub(fs, basePath); err == nil {
+		if hub, err := hop.LoadHub(fs, hubPath); err == nil {
+			hopspace = hop.ResolveHopspacePath(hubPath, hub.Config.Repo)
+		}
+	}
 	// git removes the directory it registered, a link's target included.
 	root := path
 	if info, err := lstat(fs, path); err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -89,9 +94,46 @@ func worktreeRemovalInside(fs afero.Fs, g git.GitInterface, basePath, path strin
 		Roots: []string{root},
 		Self:  []string{root},
 		Trees: hop.WorktreeGitDirs(fs, hop.GitCommonDir(fs, basePath)),
+
+		Recorded: recordedHubs(fs, st, hopspace),
 	}
 	return insideError(fmt.Sprintf("the worktree at '%s'", path), scan.Find(fs, g))
 }
+
+// recordedHubs are the hub paths state (nil when unreadable) and the
+// hopspace at hopspacePath ("" for none) record.
+func recordedHubs(fs afero.Fs, st *state.State, hopspacePath string) []string {
+	var hubs []string
+	if st != nil {
+		for _, e := range allHubEntries(st) {
+			hubs = append(hubs, e.hub.Path)
+		}
+	}
+	if hopspacePath == "" {
+		return hubs
+	}
+	if hs, err := hop.LoadHopspace(fs, hopspacePath); err == nil {
+		for _, rec := range hs.Config.Branches {
+			hubs = append(hubs, rec.Hub)
+		}
+	}
+	return hubs
+}
+
+// The hints of insideError, by what was found.
+const (
+	insideHubHint = "hint: remove a hub ('git hop remove <hub>') or move it out; a moved one needs\n" +
+		"'git worktree repair <worktree>...' run in it, and its new worktree paths in\n" +
+		"its hop.json and, for a --global hub, the hopspace's"
+	insideRecordedHint   = "hint: move what is left of a recorded hub out of the directory, or delete it"
+	insideRepositoryHint = "hint: remove the worktrees of a repository ('git -C <repository> worktree remove\n" +
+		"<worktree>', or 'worktree prune' for deleted ones), or move it out and run\n" +
+		"'git worktree repair' in it"
+	insideWorktreeHint = "hint: remove a worktree ('git -C <repository> worktree remove <worktree>') or\n" +
+		"move it out ('git worktree move'); one moved by hand needs\n" +
+		"'git -C <repository> worktree repair <worktree>' first"
+	insideUnreadableHint = "hint: make what cannot be read readable, or delete it"
+)
 
 // insideError names everything found, or is nil when nothing was.
 func insideError(what string, found []hop.Inside) error {
@@ -99,21 +141,26 @@ func insideError(what string, found []hop.Inside) error {
 		return nil
 	}
 	lines := make([]string, 0, len(found))
+	var hints []string
 	for _, in := range found {
+		var line, hint string
 		switch in.Kind {
 		case hop.InsideHub:
-			lines = append(lines, "another hub: "+in.Path)
+			line, hint = "another hub: "+in.Path, insideHubHint
+		case hop.InsideRecordedHub:
+			line, hint = "a hub state.json or the hopspace records, with remains of one there: "+in.Path, insideRecordedHint
 		case hop.InsideRepository:
-			lines = append(lines, "a bare repository with worktrees: "+in.Path)
+			line, hint = "a repository with worktrees: "+in.Path, insideRepositoryHint
 		case hop.InsideWorktree:
-			lines = append(lines, fmt.Sprintf("a worktree of %s: %s", in.Repo, in.Path))
+			line, hint = fmt.Sprintf("a worktree of %s: %s", in.Repo, in.Path), insideWorktreeHint
 		case hop.InsideUnreadable:
-			lines = append(lines, fmt.Sprintf("cannot be read: %s (%v)", in.Path, in.Err))
+			line, hint = fmt.Sprintf("cannot be read: %s (%v)", in.Path, in.Err), insideUnreadableHint
+		}
+		lines = append(lines, line)
+		if !slices.Contains(hints, hint) {
+			hints = append(hints, hint)
 		}
 	}
-	return fmt.Errorf("removing %s would also delete what must not go with it, so nothing is deleted:\n  %s\n"+
-		"hint: remove each first ('git hop remove <hub>', 'git worktree remove <worktree>'),\n"+
-		"or move it out ('git worktree move' for a worktree), then try again\n"+
-		"hint: a moved hub needs 'git worktree repair <worktree>...' run in it, and its\n"+
-		"new worktree paths in its hop.json", what, strings.Join(lines, "\n  "))
+	return fmt.Errorf("removing %s would also delete what must not go with it, so nothing is deleted:\n  %s\n%s",
+		what, strings.Join(lines, "\n  "), strings.Join(hints, "\n"))
 }

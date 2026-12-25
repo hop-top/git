@@ -62,11 +62,14 @@ func previewBranchRemoval(fs afero.Fs, g git.GitInterface, hub *hop.Hub, hubPath
 	repoID := repoid.For(hubPath, hub.Config.Repo)
 	runner := hooks.NewRunner(fs).ForRepo(hub.Config.Repo.URI, hubPath)
 
+	basePath := removalBasePath(fs, g, hub, hubPath, branch)
+	if err := registeredRemovalInside(fs, g, basePath, worktreePath); err != nil {
+		return removeRecord{}, err
+	}
 	if err := previewDetector(g, branch, hubPath, "finish"); err != nil {
 		return removeRecord{}, fmt.Errorf("branch type detector failed: %v", err)
 	}
 	cli.PreviewHook(runner, "pre-worktree-remove", worktreePath, repoID)
-	basePath := removalBasePath(fs, g, hub, hubPath, branch)
 	if err := checkWorktreeRemoval(fs, g, basePath, worktreePath); err != nil {
 		return removeRecord{}, err
 	}

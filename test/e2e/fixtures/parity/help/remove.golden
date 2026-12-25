@@ -29,7 +29,7 @@ first, but its worktree must be clean whatever the flags.
 gate. --no-verify does not skip pre-/post-worktree-remove hooks.
 
 Nothing is removed while something else would be deleted with it: another
-hub, a bare repository with worktrees, a worktree git has registered, or
+hub, a repository with linked worktrees, a worktree git has registered, or
 a folder that cannot be read. remove names each one; no flag overrides it.
 This applies to a hub's directory and to a branch's worktree.
 
