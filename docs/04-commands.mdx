@@ -866,7 +866,7 @@ for the removal: hooks, git flow finish, and `git hop merge`'s merge.
 - **Another hub**: a folder with a `hop.json` beside a bare repository, or
   with a `hop.json` that reads as a hub's or cannot be read. A
   `hop.json` git tracks in a worktree of the repository is a file of the
-  project. With no repository beside it and no record, such a `hop.json`
+  project. With no bare repository beside it and no record, such a `hop.json`
   is named as that, not as a hub: it may only be a file of a submodule or
   clone.
 - **A hub only a record names**: a folder `state.json` or the hopspace
@@ -910,7 +910,7 @@ To remove the directory, first remove each thing named or move it out:
 | What is left of a recorded hub | Move it out, or delete it |
 | A repository with worktrees | `git -C <repository> worktree remove <worktree>` or `worktree prune`; moved, it needs `git worktree repair` |
 | A worktree | `git worktree remove` or `git worktree move`; one moved by hand needs `git -C <repository> worktree repair <worktree>` first |
-| A worktree whose git directory is missing | `git worktree repair <worktree>` in its repository; if that is gone for good, delete the `.git` file |
+| A worktree whose git directory is missing | `git worktree repair <worktree>` in its repository. When it cannot be repaired (the repository, or its record of this worktree, is gone, as for a copy of a removed worktree), delete the `.git` file |
 
 ### Volume data
 
