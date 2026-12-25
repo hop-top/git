@@ -136,8 +136,9 @@ const (
 	insideHubConfigHint = "hint: a hop.json that reads as a hub's may be no more than a project's file: move\n" +
 		"its folder out of the directory, or delete the file or what holds it\n" +
 		"('git submodule deinit <submodule>' for a submodule)"
-	insideLostHint = "hint: repair it ('git worktree repair <worktree>', run in its repository), or, when\n" +
-		"that repository is gone for good, delete that .git file"
+	insideLostHint = "hint: repair it ('git worktree repair <worktree>', run in its repository). When it\n" +
+		"cannot be repaired (the repository, or its record of this worktree, is gone),\n" +
+		"delete that .git file"
 	insideRecordedHint   = "hint: move what is left of a recorded hub out of the directory, or delete it"
 	insideRepositoryHint = "hint: remove the worktrees of a repository ('git -C <repository> worktree remove\n" +
 		"<worktree>', or 'worktree prune' for deleted ones), or move it out and run\n" +
